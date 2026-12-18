@@ -18685,8 +18685,10 @@ function wsConnect(url,auto){
         roleSet(m.role);try{applyModules()}catch(e){}}
       if(m.quotaLeft!=null)window.__ptQuota=m.quotaLeft;
       if(!m.canon){wsPublish(true,0);return}            /* сервер пуст — публикуем свою базу */
+      const prevBase=PT_WS_BASE;   /* R-10/CLI-08: основной арбитраж — серверный counter, а не локальные часы */
       PT_WS_BASE=m.canon.counter;
-      if((m.canon.ts||0)>(window.__ptWsLocalTs||0))wsOfferRemote(m.canon,'На сервере копия новее локальной');
+      if(prevBase>0&&m.canon.counter>prevBase)wsOfferRemote(m.canon,'На сервере копия новее локальной (канон №'+m.canon.counter+')');
+      else if((m.canon.ts||0)>(window.__ptWsLocalTs||0))wsOfferRemote(m.canon,'На сервере копия новее локальной');
       else if((window.__ptWsLocalTs||0)>(m.canon.ts||0))wsPublish(true,m.canon.counter);   /* реконнект: локальная новее — публикуем */
     }else if(m.type==='ack'){PT_WS_BASE=m.counter;window.__ptWsLocalTs=window.__ptWsLocalTs||Date.now();
       if(m.quotaLeft!=null)window.__ptQuota=m.quotaLeft;renderWsSync()}

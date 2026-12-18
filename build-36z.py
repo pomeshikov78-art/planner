@@ -130,6 +130,16 @@ def V366(c):
           "      const today=dkey(new Date());   /* R-10/CLI-09: локальная дата вместо UTC */", 'cert local date')
     c.rep('''id="pwAnchor" value="${new Date().toISOString().slice(0,10)}"''',
           '''id="pwAnchor" value="${dkey(new Date())}"''', 'rot anchor local date')
+    # R-10/CLI-08: арбитраж свежести канона — серверный counter первичен (не зависит от часов рабочих мест),
+    # ts — вспомогательный фолбэк. Только реконнект (prevBase>0): первый вход не меняем.
+    c.rep("""      PT_WS_BASE=m.canon.counter;
+      if((m.canon.ts||0)>(window.__ptWsLocalTs||0))wsOfferRemote(m.canon,'На сервере копия новее локальной');
+      else if((window.__ptWsLocalTs||0)>(m.canon.ts||0))wsPublish(true,m.canon.counter);   /* реконнект: локальная новее — публикуем */""",
+          """      const prevBase=PT_WS_BASE;   /* R-10/CLI-08: основной арбитраж — серверный counter, а не локальные часы */
+      PT_WS_BASE=m.canon.counter;
+      if(prevBase>0&&m.canon.counter>prevBase)wsOfferRemote(m.canon,'На сервере копия новее локальной (канон №'+m.canon.counter+')');
+      else if((m.canon.ts||0)>(window.__ptWsLocalTs||0))wsOfferRemote(m.canon,'На сервере копия новее локальной');
+      else if((window.__ptWsLocalTs||0)>(m.canon.ts||0))wsPublish(true,m.canon.counter);   /* реконнект: локальная новее — публикуем */""", 'ws counter arbitration CLI-08')
     # R-10: ICS TEXT-экранирование
     c.rep("""const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));""",
           ICS_ESC, 'icsEscapeText def')

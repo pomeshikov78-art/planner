@@ -158,10 +158,12 @@ node tests/smoke-362.mjs           # 3.62: подписи приказов и р
 node tests/smoke-363.mjs           # 3.63: ICS round-trip — двусторонняя синхронизация (25)
 node tests/smoke-364.mjs           # 3.64: одобрение обменов бригадиром (25)
 node tests/smoke-365.mjs           # 3.65: панель бригадира в «Моём месяце» (17)
-node tests/smoke-366.mjs           # 3.66: контур исправлений аудита (31, онлайн и офлайн)
+node tests/smoke-366.mjs           # 3.66: контур исправлений аудита (33, онлайн и офлайн)
 node tests/security-server.mjs     # сервер: безопасность/устойчивость (41)
 node tests/resilience-server.mjs   # сервер: хранение/восстановление/graceful (15)
 node tests/e2e-http-auth.mjs       # PIN по http:// в Chromium, не-loopback (6)
+node tests/render-profile.mjs      # R-18: замер рендера N=100/300/500 (Chromium, nightly)
+node tests/load-clients.mjs        # R-12/R-18: нагрузка рассылки, 50 клиентов (nightly)
 bash tests/ci-all.sh               # полный контур 3.36–3.66, онлайн + офлайн финалов + security/resilience/e2e
 HOME=/tmp node tests/ux-338.mjs    # 3.38: Chromium-эмуляция телефона, touch-свайп (12)
 bash tests/ci-train.sh             # поезд 3.38–3.41 + регресс 3.36/3.37

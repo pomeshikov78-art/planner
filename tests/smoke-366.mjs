@@ -56,6 +56,10 @@ ok(src2.includes('const today=dkey(new Date())'), 'дата выдачи доп�
 ok(src2.includes('id="pwAnchor" value="${dkey(new Date())}"'), 'якорь ротации по умолчанию — локальный (dkey)');
 ok(!src2.includes('id="pwAnchor" value="${new Date().toISOString().slice(0,10)}"'), 'UTC-якорь ротации удалён');
 
+section('R-10/CLI-08: арбитраж свежести канона по серверному counter');
+ok(src2.includes('const prevBase=PT_WS_BASE;'), 'захватывается предыдущий базовый counter');
+ok(src2.includes('if(prevBase>0&&m.canon.counter>prevBase)wsOfferRemote'), 'реконнект: серверный counter первичен над локальными часами');
+
 section('R-09: экранирование предупреждений (XSS через ФИО)');
 const cur = APP.cur, eid = APP.state.employees[0].id;
 const payload = '<img src=x onerror=window.__xss366=1>';
