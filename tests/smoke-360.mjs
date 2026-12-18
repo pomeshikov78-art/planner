@@ -10,8 +10,15 @@ await W.pubSnapSave();
 ok(W.pubSnapLoad() !== null, 'снапшот сохранён');
 const eid = APP.state.employees[0].id;
 W.window.__ptRoleBypass = 1;
-W.setCellRaw(eid, cur.y, cur.m, 3, 'Я');
-W.setCellRaw(eid, cur.y, cur.m, 4, 'Б');
+/* TST-04: выбираем заведомо пустые ячейки текущего месяца — тест не зависит от даты/демо-заполнения */
+const mkCur = `${cur.y}-${String(cur.m).padStart(2, '0')}`;
+const rowCur = (APP.state.plan[mkCur] || {})[eid] || {};
+const dimCur = new Date(cur.y, cur.m, 0).getDate();
+const emptyDays = [];
+for (let d = 1; d <= dimCur && emptyDays.length < 2; d++) if (rowCur[d] == null || rowCur[d] === '') emptyDays.push(d);
+const dA = emptyDays[0] || 1, dB = emptyDays[1] || 2;
+W.setCellRaw(eid, cur.y, cur.m, dA, 'Я');
+W.setCellRaw(eid, cur.y, cur.m, dB, 'Б');
 APP.state.employees.push({ id: 'diff1', deptId: APP.state.departments[0].id, name: 'Диффов Д. Д.', pos: '', rate: 1, vacationDays: 28, hoursWeek: 40, tab: 'DF-1' });
 const d = await W.pubSnapDiffLocal();
 ok(d && d.cellsAdd >= 2, 'дифф: добавленных ячеек ≥ 2 (' + (d && d.cellsAdd) + ')');

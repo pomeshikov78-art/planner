@@ -4,3 +4,22 @@ __pycache__/
 .DS_Store
 dbg*.mjs
 wfm-train-3.48.bundle
+
+# R-13/OPS-01: генерируемые артефакты и рабочее состояние сервера (не версионируются)
+shots-336/
+shots-337/
+shots-338/
+server/plan-tabel-canon.json
+server/plan-tabel-canon.json.sha256
+server/plan-tabel-hist/
+server/plan-tabel-server-audit.jsonl
+server/plan-tabel-server-audit.jsonl.1
+server/plan-tabel-chat.json
+server/plan-tabel-sigs.json
+server/plan-tabel-xchg.json
+server/plan-tabel-xchg-map.json
+server/plan-tabel-brigades.json
+server/plan-tabel-budgets.json
+server/backups/
+server/users*.json
+*.tmp-*

@@ -1,6 +1,8 @@
 /* WFM 3.56 · integ — серверный скан покрытия GET /api/v1/coverage */
 import { spawn } from 'node:child_process';
 import { writeFileSync, rmSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 import zlib from 'node:zlib';
 
 let pass = 0, fail = 0;
@@ -9,7 +11,7 @@ const section = t => console.log('\n== ' + t + ' ==');
 
 const PORT = 8905;
 const BASE = `http://127.0.0.1:${PORT}`;
-const CANON = '/tmp/canon-356.json';
+const CANON = path.join(DIR, 'canon-356.json');
 if (existsSync(CANON)) rmSync(CANON);
 
 section('Без канона — 409');

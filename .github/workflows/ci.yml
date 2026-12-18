@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOME: /tmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium (playwright-core)
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Full contour CI (3.36–3.65)
+        run: bash tests/ci-all.sh
+
+      - name: Server security regression
+        run: node tests/security-server.mjs
+
+      - name: Server resilience regression
+        run: node tests/resilience-server.mjs
+
+      - name: Verify working tree is clean after tests (TST-02)
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::tests modified the working tree:"
+            git status --porcelain
+            exit 1
+          fi

@@ -1,18 +1,21 @@
 {
   "name": "wfm",
-  "version": "1.0.0",
+  "version": "3.66.0",
   "main": "index.js",
   "scripts": {
-    "test": "bash tests/ci-336.sh",
+    "test": "bash tests/ci-all.sh",
     "test:smoke": "node tests/smoke-336.mjs План-табель-WFM-3.36.html",
     "test:smoke:offline": "node tests/smoke-336.mjs План-табель-WFM-3.36-offline.html",
     "test:ux": "node tests/ux-336.mjs План-табель-WFM-3.36.html",
-    "test:ux:offline": "node tests/ux-336.mjs План-табель-WFM-3.36-offline.html"
+    "test:ux:offline": "node tests/ux-336.mjs План-табель-WFM-3.36-offline.html",
+    "test:security": "node tests/security-server.mjs",
+    "test:resilience": "node tests/resilience-server.mjs",
+    "test:e2e": "node tests/e2e-http-auth.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "План-табель служебной деятельности · WFM 3.36 — конструктор ротаций, бригады и доктор покрытия",
+  "description": "План-табель служебной деятельности · WFM 3.66 — контур исправлений аудита (PIN по http, XSS, ICS RFC5545, библиотеки) поверх 3.65",
   "dependencies": {
     "jsdom": "^29.1.1",
     "jszip": "^3.10.2",

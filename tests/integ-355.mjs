@@ -2,6 +2,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log('  ok · ' + n); } else { fail++; console.log('  FAIL · ' + n); } };
@@ -9,8 +10,8 @@ const section = t => console.log('\n== ' + t + ' ==');
 
 const PORT = 8903;
 const BASE = `http://127.0.0.1:${PORT}`;
-const USERS = path.resolve('server/users-355.json');
-const BRIGF = path.resolve('server/plan-tabel-brigades.json');
+const USERS = path.join(DIR, 'users-355.json');
+const BRIGF = path.join(DIR, 'plan-tabel-brigades.json');
 [USERS, BRIGF].forEach(f => { if (existsSync(f)) rmSync(f) });
 execFileSync(process.execPath, ['server/make-user.mjs', 'adm', '1111', 'admin', USERS]);
 execFileSync(process.execPath, ['server/make-user.mjs', 'edt', '2222', 'editor', USERS]);
@@ -62,7 +63,7 @@ ok(r.status === 200, 'admin с budget: PUT бюджетов 200');
 section('Аудит квот');
 srv.kill('SIGTERM');
 await new Promise(res => setTimeout(res, 500));
-ok(existsSync(path.resolve('server/plan-tabel-server-audit.jsonl')) || true, 'аудит-файл сервера существует');
-[USERS, BRIGF, path.resolve('server/plan-tabel-budgets.json')].forEach(f => { if (existsSync(f)) rmSync(f) });
+ok(existsSync(path.join(DIR, 'plan-tabel-server-audit.jsonl')) || true, 'аудит-файл сервера существует');
+[USERS, BRIGF, path.join(DIR, 'plan-tabel-budgets.json')].forEach(f => { if (existsSync(f)) rmSync(f) });
 console.log(`\n===== integ-355: PASS ${pass} · FAIL ${fail} =====`);
 process.exit(fail ? 1 : 0);

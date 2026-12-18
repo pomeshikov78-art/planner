@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 import { WebSocket } from 'ws';
 
 let pass = 0, fail = 0;
@@ -11,7 +12,7 @@ const section = t => console.log('\n== ' + t + ' ==');
 
 const PORT = 8899;
 const BASE = `http://127.0.0.1:${PORT}`;
-const BRIG_FILE = path.resolve('server/plan-tabel-brigades.json');
+const BRIG_FILE = path.join(DIR, 'plan-tabel-brigades.json');
 if (existsSync(BRIG_FILE)) rmSync(BRIG_FILE);
 
 function startServer() {

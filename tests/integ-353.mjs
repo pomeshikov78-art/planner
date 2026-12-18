@@ -2,12 +2,13 @@
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 import { boot, mkOk } from './harness.mjs';
 
 const { ok, section, report } = mkOk();
 const PORT = 8901;
 const BASE = `http://127.0.0.1:${PORT}`;
-const BUDG_FILE = path.resolve('server/plan-tabel-budgets.json');
+const BUDG_FILE = path.join(DIR, 'plan-tabel-budgets.json');
 if (existsSync(BUDG_FILE)) rmSync(BUDG_FILE);
 
 const srv = spawn(process.execPath, ['server/sync-server.mjs'], { env: { ...process.env, PT_PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] });

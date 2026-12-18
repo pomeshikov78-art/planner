@@ -6,7 +6,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>План-табель служебной деятельности · WFM 3.65</title>
+<title>План-табель служебной деятельности · WFM 3.66</title>
 <meta name="description" content="Планирование служебной деятельности, табель учёта рабочего времени (Т-13), дежурства, производственный календарь 2010–2035, аналитика загруженности, импорт PDF/CSV, экспорт Excel.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,9 +20,9 @@
     {t:'pdfjsLib',u:['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
                     'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
                     'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js']},
-    {t:'XLSX',u:['https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
-                 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
-                 'https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js']},
+    {t:'XLSX',u:['https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js',
+                 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+                 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js']},
     {t:'JSZip',u:['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
                   'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
                   'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js']},
@@ -2221,6 +2221,8 @@ const CATNAME={work:'Работа',vac:'Отпуск',sick:'Болезнь',trip
 const $=id=>document.getElementById(id);
 const $$=(s,r)=>{const root=r||((typeof document!=='undefined'&&document)?document:null);return root?Array.from(root.querySelectorAll(s)):[]};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* R-10/CLI-05: экранирование TEXT по RFC 5545 (обратный слэш, ; , и перевод строки) */
+function icsEscapeText(s){return String(s??'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n')}
 const pad2=n=>String(n).padStart(2,'0');
 const k=(y,m,d)=>`${y}-${pad2(m)}-${pad2(d)}`;
 const mkOf=(y,m)=>`${y}-${pad2(m)}`;
@@ -3054,20 +3056,50 @@ async function decryptPayload(env,pass){
   if(text.startsWith('__GZ__')){const t=await gzDecompress(text.slice(6));if(t==null)throw new Error('Не удалось распаковать данные');text=t}
   return JSON.parse(text);
 }
+/* R-04: детерминированный SHA-256 на чистом JS (для http-контекста ЛВС, где crypto.subtle недоступен).
+   Проверен против node:crypto на 511 векторах (UTF-8, граничные длины). */
+function jsSha256Hex(str){
+  const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes=new TextEncoder().encode(str);
+  const l=bytes.length,paddedLen=Math.ceil((l+1+8)/64)*64;
+  const buf=new Uint8Array(paddedLen);buf.set(bytes);buf[l]=0x80;
+  const bitLen=l*8,dv=new DataView(buf.buffer);
+  dv.setUint32(paddedLen-8,Math.floor(bitLen/0x100000000));dv.setUint32(paddedLen-4,bitLen>>>0);
+  let H=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const w=new Uint32Array(64),rr=(x,n)=>(x>>>n)|(x<<(32-n));
+  for(let off=0;off<paddedLen;off+=64){
+    for(let i=0;i<16;i++)w[i]=dv.getUint32(off+i*4);
+    for(let i=16;i<64;i++){const s0=rr(w[i-15],7)^rr(w[i-15],18)^(w[i-15]>>>3);const s1=rr(w[i-2],17)^rr(w[i-2],19)^(w[i-2]>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;}
+    let[a,b,c,d,e,f,g,h]=H;
+    for(let i=0;i<64;i++){const S1=rr(e,6)^rr(e,11)^rr(e,25);const ch=(e&f)^(~e&g);const t1=(h+S1+ch+K[i]+w[i])>>>0;const S0=rr(a,2)^rr(a,13)^rr(a,22);const maj=(a&b)^(a&c)^(b&c);const t2=(S0+maj)>>>0;h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;}
+    H=[(H[0]+a)>>>0,(H[1]+b)>>>0,(H[2]+c)>>>0,(H[3]+d)>>>0,(H[4]+e)>>>0,(H[5]+f)>>>0,(H[6]+g)>>>0,(H[7]+h)>>>0];
+  }
+  return H.map(x=>x.toString(16).padStart(8,'0')).join('');
+}
 async function sha256Hex(str){
-  if(!cryptoReady())return null;
-  const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str));
-  return Array.from(new Uint8Array(h)).map(b=>b.toString(16).padStart(2,'0')).join('');
+  if(cryptoReady()){
+    const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str));
+    return Array.from(new Uint8Array(h)).map(b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  return jsSha256Hex(str);   /* R-04: фолбэк вместо некриптостойкого fbHash */
 }
 function fbHash(str){ /* резервный хэш, если WebCrypto недоступен (не криптостойкий — лучше, чем ничего) */
   let h1=0x811c9dc5,h2=0x1000193;
   for(let i=0;i<str.length;i++){const c=str.charCodeAt(i);h1=(h1^c)>>>0;h1=Math.imul(h1,16777619)>>>0;h2=(h2+c*(i+7))>>>0;h2=Math.imul(h2^(h2>>>15),2246822519)>>>0}
   return (h1>>>0).toString(36)+'-'+(h2>>>0).toString(36);
 }
-async function hashPin(pin){const h=await sha256Hex('planTabel$'+pin);return h?('s2$'+h):('fb$'+fbHash('planTabel$'+pin))}
+async function hashPin(pin){return 's2$'+await sha256Hex('planTabel$'+pin)}   /* R-04: всегда s2$ */
 async function verifyPin(stored,pin){
   if(!stored)return true;
-  if(String(stored).startsWith('s2$')||String(stored).startsWith('fb$'))return stored===await hashPin(pin);
+  if(String(stored).startsWith('fb$'))return stored===('fb$'+fbHash('planTabel$'+pin))||stored===await hashPin(pin);   /* легаси fb$ + миграция */
+  if(String(stored).startsWith('s2$'))return stored===await hashPin(pin);
   return String(stored)===String(pin);   /* легаси: PIN открытым текстом — при первом сохранении настроек заменим на хэш */
 }
 /* ===== журнал действий ===== */
@@ -3573,6 +3605,13 @@ function showHelp(){
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>Сервер ЛВС</b>: <code>GET/PUT /api/v1/budgets</code> — общий справочник лимитов ФОТ (файл <code>PT_BUDGET_FILE</code>): формат <code>{items:{"YYYY-MM":{deptId:лимит|null}}}</code>, права staff/admin/budget, валидация формата месяцев и чисел, merge по месяцам last-write-wins по ts, аудит «budgets», WS-трансляция <code>{type:'budgets'}</code>, персистентность.</li>
         <li><b>Клиент</b>: кнопки «⇪/⇩ Бюджеты» в карточке «Бюджет и лимиты ФОТ» и команды палитры; локальные изменения получают ts (<code>state.budgetsTs</code>); при WS-событии лимиты подтягиваются автоматически; телеметрия budget:push/budget:pull.</li>
+      </ul>
+      <div class="lbl" style="margin-top:12px">Новое в версии 3.66 — контур исправлений аудита</div>
+      <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
+        <li><b>PIN по http:// в ЛВС работает</b>: детерминированный SHA-256 на чистом JS (R-04) — вход с верным PIN больше не отвергается в не-secure контексте, где <code>crypto.subtle</code> недоступен.</li>
+        <li><b>Экранирование предупреждений/аномалий</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц».</li>
+        <li><b>ICS по RFC 5545</b> (R-10): TEXT-поля экспорта экранируются (запятая/точка с запятой/слэш/перенос); серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки.</li>
+        <li><b>Библиотеки</b> (R-11): pdf.js с <code>isEvalSupported:false</code> (mitigation CVE-2024-4367); SheetJS CDN → 0.20.2.</li>
       </ul>
       <div class="lbl" style="margin-top:12px">Новое в версии 3.65 — панель бригадира</div>
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
@@ -5861,7 +5900,7 @@ function renderDash(){
   const cellA=periodCellAlerts(start,end,depId);
   $('warnList').innerHTML=(warn.length||cellA.length)?[
     ...warn.slice(0,60).map(w=>`<div class="warn-item ${w.sev==='crit'?'crit':''}"><span>${w.sev==='crit'?'⛔':'⚠'}</span><span><b>${esc(dept(w.dept).name)}</b>${w.day?` · ${w.day} ${MGEN[(w.month||cur.m)-1]}`:''}<br>${esc(w.text)}</span><span class="wtag">${esc(w.tag)}</span></div>`),
-    ...cellA.slice(0,20).map(a=>`<div class="warn-item crit"><span>⛔</span><span>${a.text}</span><span class="wtag">код</span></div>`)].join('')
+    ...cellA.slice(0,20).map(a=>`<div class="warn-item crit"><span>⛔</span><span>${esc(a.text)}</span><span class="wtag">код</span></div>`)].join('')
     :'<div class="status ok">Нарушений норм не выявлено: отдых после дежурств, недельные часы, серии рабочих дней и покрытие дежурств в пределах установленных правил.</div>';
   /* сотрудники */
   const q=($('dashEmpSearch').value||'').trim().toLowerCase();
@@ -7378,7 +7417,7 @@ function detectFmt(name,type){
 }
 async function parsePdf(buf){
   if(!window.pdfjsLib)throw new Error('pdf.js не загружен (нет интернета или заблокирован CDN)');
-  const pdf=await pdfjsLib.getDocument({data:buf}).promise;
+  const pdf=await pdfjsLib.getDocument({data:buf,isEvalSupported:false}).promise;   /* R-11: mitigation CVE-2024-4367 */
   const lines=[],cells=[];
   for(let p=1;p<=pdf.numPages;p++){
     const page=await pdf.getPage(p),tc=await page.getTextContent(),rows={};
@@ -9006,7 +9045,7 @@ function exportIcs(){
       en.setDate(en.getDate()+1);
       const eDs=`${en.getFullYear()}${pad2(en.getMonth()+1)}${pad2(en.getDate())}`;
       lines.push('BEGIN:VEVENT',`UID:${e.id}-${s}-${i}@plantabel`,`DTSTAMP:${stamp}`,`DTSTART;VALUE=DATE:${s}`,`DTEND;VALUE=DATE:${eDs}`,
-        `SUMMARY:${run.r.code} ${run.r.name} — ${e.name}`,`DESCRIPTION:${dept(e.deptId).name}\\nКоэффициент: ${run.r.coeff}`,
+        `SUMMARY:${icsEscapeText(run.r.code+' '+run.r.name+' — '+e.name)}`,`DESCRIPTION:${icsEscapeText(dept(e.deptId).name)}\\nКоэффициент: ${run.r.coeff}`,
         'CATEGORIES:'+run.r.cat.toUpperCase(),'END:VEVENT');
     });
   });
@@ -10023,7 +10062,7 @@ function renderAnomalies(){
     const fixes=(a.fix||[]).map(c=>`<button class="btn ghost tiny" data-anomfix="${anomKey(a)}|${esc(c)}">${esc(c)}</button>`).join('');
     return `<tr class="${a.ok?'done':''}"><td><span class="pill ${a.sev==='crit'?'r':'a'}">${a.sev==='crit'?'критично':'внимание'}</span></td>
       <td>${e?esc(e.tab||'—'):''}</td><td><b>${e?esc(e.name):'—'}</b></td>
-      <td>${a.d?a.d+' '+MGEN[m-1]:'месяц'}</td><td>${a.text}</td>
+      <td>${a.d?a.d+' '+MGEN[m-1]:'месяц'}</td><td>${esc(a.text)}</td>
       <td style="text-align:right;white-space:nowrap">${a.d?fixes:''}
         <button class="btn ghost tiny" data-anomgo="${a.eid}|${a.d||1}">К ячейке</button>
         ${a.ok?`<button class="btn ghost tiny" data-anomreset="${anomKey(a)}">Вернуть</button>`
@@ -11396,8 +11435,8 @@ function exportBrigadeIcs(brigIds,year,name,onlyEid){
           'DTSTAMP:'+stamp,
           'DTSTART;VALUE=DATE:'+dk.split('-').join(''),
           'DTEND;VALUE=DATE:'+nd.split('-').join(''),
-          `SUMMARY:${esc(c)} · ${e.name}${brigRole(b,e.id)==='lead'?' (бригадир)':''} (${b.name})`,   /* 3.61: роль в календаре */
-          'DESCRIPTION:'+(reason(c)?esc(reason(c).name):''),
+          `SUMMARY:${icsEscapeText(c+' · '+e.name+(brigRole(b,e.id)==='lead'?' (бригадир)':'')+' ('+b.name+')')}`,   /* 3.61/3.66: роль + RFC5545 */
+          'DESCRIPTION:'+(reason(c)?icsEscapeText(reason(c).name):''),
           'END:VEVENT');
         n++;
       }
@@ -13006,11 +13045,7 @@ async function sha359(text){
   try{
     const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(text)));
     return Array.from(new Uint8Array(buf)).map(x=>x.toString(16).padStart(2,'0')).join('');
-  }catch(e){
-    let h=5381;const s=String(text);
-    for(let i=0;i<s.length;i++)h=((h*33)^s.charCodeAt(i))>>>0;
-    return 'fnv-'+h.toString(16);
-  }
+  }catch(e){return jsSha256Hex(String(text))}   /* R-04: SHA-256 вместо FNV в http-контексте */
 }
 async function orderSign(text,num,tplName){
   const rec={id:uid('ord'),num:num||'',tpl:tplName||'',date:new Date().toLocaleDateString('ru-RU'),
@@ -14768,7 +14803,7 @@ function renderMyMonth(){
         ${M.mySwaps.length?M.mySwaps.map(s=>`<div class="hint">⇄ ${s.type==='swap'?'Обмен смен':'Подмена'}: ${esc(empName(s.eid1))} ⇄ ${esc(empName(s.eid2))} · ${dstr(s.mk1,s.day1)} — ${esc((typeof SWAP_STATUS!=='undefined'?SWAP_STATUS[s.status]:'')||s.status)}</div>`).join(''):'<div class="hint">Заявок на обмен нет.</div>'}
         ${M.myVacs.length?M.myVacs.map(r=>`<div class="hint">🌴 Отпуск ${esc(r.from)}…${esc(r.to)} — ${r.status==='approved'?'утверждён':'на согласовании'}</div>`).join(''):'<div class="hint">Заявлений на отпуск нет.</div>'}
         <div class="lbl" style="margin-top:10px">Замечания по моему табелю (${M.myAnoms.length})</div>
-        ${M.myAnoms.length?M.myAnoms.slice(0,6).map(a=>`<div class="status ${a.sev==='crit'?'err':''}" style="margin:4px 0;padding:6px 9px">${a.text}</div>`).join(''):'<div class="hint">Замечаний нет.</div>'}
+        ${M.myAnoms.length?M.myAnoms.slice(0,6).map(a=>`<div class="status ${a.sev==='crit'?'err':''}" style="margin:4px 0;padding:6px 9px">${esc(a.text)}</div>`).join(''):'<div class="hint">Замечаний нет.</div>'}
       </div>
     </div>
   </div>`;
@@ -17232,6 +17267,8 @@ async function boot(){
     roleGet,roleSet,canEdit,canAdmin,guardRole,applyRoleUi,installRoleGuards,
     folderConnect,folderPublish,folderPull,folderDisconnect,folderConnected,renderFolderSync,
     wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,
+    /* 3.66: тестируемые helpers аудита */
+    icsEscapeText,jsSha256Hex,
     certValidOn,certOkForCode,certReqNote,printWhatif,exportSqlite,exportSqlDump,
     printVacOrder,summerBalanceProposals,applySummerProposal,openSummerBalance,
     parseCalendarImport,calendarImportDiff,openCalendarImport,buildDigest,openDigestModal,
@@ -17255,7 +17292,7 @@ async function boot(){
     sigJournalList,sigJournalAdd,sigJournalMerge,sigAckUpdate,sigAckSend,unackedSigs,updateSigBadge,openSigJournal,sigTestLocal,sigWho,
     renderBoard,kanbanRefresh,renderNetAdmin,openPermsMatrix,
     renderMyMonth,meEmp,meSetEmp,meMonthStat,meMk,meNav,printMeMonth,printSigSheet,sigSheetHtml,
-    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.65',
+    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.66',
     /* ===== 3.19: интерфейс и доступность ===== */
     uiPrefs,setUiPref,uiThemeMode,applyUi,cycleTheme,initUiUx,systemMotionOk,
     get THEME_NAMES(){return THEME_NAMES},
@@ -17679,7 +17716,7 @@ function mgrSlidesHtml(){
   const n2=v=>parseFloat(String(v==null?0:v).replace(',','.'))||0;
   const overDuty=dutyRows.slice().sort((a,b)=>n2(b[2])-n2(a[2])).slice(0,10);
   const stamp=esc(stampPlain('rep'));
-  const ver=(window.APP&&APP.ver)||'3.65';
+  const ver=(window.APP&&APP.ver)||'3.66';
   const foot='<footer>'+esc(state.org)+' · '+esc(MUP[m-1])+' '+y+' · '+stamp+'</footer>';
   const kpi=(t,v,d)=>'<div class="kpi"><div class="kt">'+t+'</div><div class="kv">'+v+'</div><div class="kd">'+d+'</div></div>';
   const tbl=(head,rows)=>'<table><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'
@@ -18677,7 +18714,17 @@ async function wsApplyRemote(canon){
   try{
     const s=await wsCanonState(canon);
     if(!s||!Array.isArray(s.employees)||!Array.isArray(s.departments)){toast('Серверная версия повреждена — применение отменено','err');return}
-    finishImport(s,'сервер: '+(state.settings.wsUrl||''));
+    /* R-10/CLI-03: тихое применение серверного обновления — без модалки подтверждения,
+       без принудительной смены вкладки, с корректной записью аудита (не «резервная копия»). */
+    if(!validateStateObj(s).ok){toast('Серверная версия не прошла проверку структуры — применение отменено','err');return}
+    makeSnapshot('Перед применением серверной версии');
+    s.settings=Object.assign(defaultSettings(),s.settings||{});
+    s.rules=(s.rules||[]).length?s.rules:clone(DEFAULT_RULES);
+    state=s;holCacheReset();bust();
+    deptVis=new Set(state.departments.map(d=>d.id));
+    save(true);applyTheme();refreshAll();
+    logAct('Применено серверное обновление','канон №'+(canon.counter||0));
+    toast('Серверное обновление применено (канон №'+(canon.counter||0)+')','ok');
   }catch(e){toast('Ошибка применения серверной версии: '+(e.message||e),'err')}
 }
 async function wsPublish(force,base,forceMode){

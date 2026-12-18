@@ -2,10 +2,11 @@
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log('  ok · ' + n); } else { fail++; console.log('  FAIL · ' + n); } };
 const PORT = 8907, BASE = `http://127.0.0.1:${PORT}`;
-const F = path.resolve('server/plan-tabel-brigades.json');
+const F = path.join(DIR, 'plan-tabel-brigades.json');
 if (existsSync(F)) rmSync(F);
 const srv = spawn(process.execPath, ['server/sync-server.mjs'], { env: { ...process.env, PT_PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] });
 srv.stdout.on('data', () => {}); srv.stderr.on('data', () => {});

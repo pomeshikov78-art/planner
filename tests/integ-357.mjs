@@ -2,13 +2,15 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { writeFileSync, rmSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { DIR } from './integ-env.mjs';
 import zlib from 'node:zlib';
 
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log('  ok · ' + n); } else { fail++; console.log('  FAIL · ' + n); } };
 
 const PORT = 8907, HOOK = 8908;
-const CANON = '/tmp/canon-357.json';
+const CANON = path.join(DIR, 'canon-357.json');
 if (existsSync(CANON)) rmSync(CANON);
 
 /* канон: отдел с минимумом 2 и полным отсутствием дежурств на 7 дней вперёд */
