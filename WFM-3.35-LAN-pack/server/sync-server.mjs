@@ -29,6 +29,9 @@
      PT_SSO_PROVISION=1                  3.34: 0 — запретить авторегистрацию (только существующие)
      PT_XCHG_FILE=plan-tabel-xchg.json   3.35: журнал обмена (выгрузки/импорты, до PT_XCHG_MAX=300)
      PT_MAP_FILE=plan-tabel-xchg-map.json 3.35: справочник сопоставления кодов Т-13 ↔ причины
+     PT_BRIG_FILE=plan-tabel-brigades.json 3.49: общий справочник бригад ротаций
+     PT_BRIG_QUOTA='editor:60,tab:120'        3.55: часовые квоты PUT /api/v1/brigades по ролям
+     PT_BUDGET_FILE=plan-tabel-budgets.json 3.53: общий справочник лимитов ФОТ
    Обмен 3.34: GET/POST /api/v1/tabel (табель для «1С»), POST /api/v1/skud (события СКУД → факт).
    Обмен 3.35: GET/PUT /api/v1/xchg/map — справочник сопоставления кодов Т-13 с валидацией;
    GET /api/v1/tabel?map=1c и POST /api/v1/tabel {map:"1c"} — конвертация кодов по справочнику;
@@ -36,11 +39,11 @@
    неудачной операции по сохранённому запросу (с учётом прав и комплаенса закрытых периодов).
    ===================================================================== */
 import http from 'node:http';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash,randomBytes,scryptSync} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {createCipheriv,createDecipheriv} from 'node:crypto';
 import {createRequire} from 'node:module';
-import {readFile,writeFile,appendFile,rename,mkdir,readdir,stat,unlink} from 'node:fs/promises';
+import {readFile,writeFile,appendFile,rename,mkdir,readdir,stat,unlink,open} from 'node:fs/promises';
 import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,9 +76,27 @@ const SSO_HEADER=(E('PT_SSO_HEADER')||'').trim().toLowerCase();
 const SSO_NAME_HEADER=(E('PT_SSO_NAME_HEADER')||'').trim().toLowerCase();
 const SSO_ROLE=E('PT_SSO_ROLE')||'viewer';
 const SSO_PROVISION=E('PT_SSO_PROVISION')!=='0';
+/* R-06: доверие SSO только от проверенного прокси (секрет либо доверенные IP) */
+const SSO_SECRET=E('PT_SSO_SECRET')||'';
+const SSO_TRUSTED_IPS=(E('PT_SSO_TRUSTED_IPS')||'').split(',').map(s=>s.trim()).filter(Boolean);
+const SSO_ALLOW_ADMIN=E('PT_SSO_ALLOW_ADMIN')==='1';
+function ssoTrusted(req){
+  if(SSO_SECRET)return String((req.headers||{})['x-pt-sso-secret']||'')===SSO_SECRET;
+  if(SSO_TRUSTED_IPS.length){const ip=String((req.socket&&req.socket.remoteAddress)||'').replace(/^::ffff:/,'');return SSO_TRUSTED_IPS.includes(ip)}
+  return false;
+}
+/* R-16: токен мониторинга и allowlist Origin */
+const METRICS_TOKEN=E('PT_METRICS_TOKEN')||'';
+const ALLOWED_ORIGINS=(E('PT_ALLOWED_ORIGINS')||'').split(',').map(s=>s.trim()).filter(Boolean);
+function originOk(req){
+  const o=req.headers&&req.headers.origin;if(!o)return true;
+  let oh;try{oh=new URL(o).host}catch(e){return false}
+  if(ALLOWED_ORIGINS.length)return ALLOWED_ORIGINS.includes(o)||ALLOWED_ORIGINS.includes(oh);
+  return oh===(req.headers&&req.headers.host);
+}
 const DIGEST_TIMES=(E('PT_DIGEST_CRON')||'').split(',').map(s=>s.trim()).filter(Boolean);
 const GZ_PREFIX='GZ1:';
-const VER='3.35';
+const VER='3.66';
 /* 3.22: счётчики для /metrics (Prometheus) */
 const MET={pushes:0,opsBatches:0,opsApplied:0,denies:0,authFail:0,backups:0,sso:0,tabel:0,skud:0,xchg:{},xchgRetry:0};   /* 3.35: +журнал обмена */
 /* 3.23: резервные копии канона по расписанию */
@@ -89,7 +110,34 @@ let lastBackupTs=0,lastBackupKey='';
 const now=()=>Date.now();
 const j=async(f,def)=>{try{return JSON.parse(await readFile(f,'utf8'))}catch(e){return def}};
 const jSync=(f,def)=>{try{return JSON.parse(readFileSync(f,'utf8'))}catch(e){return def}};
-const save=async(f,obj)=>{await writeFile(f,JSON.stringify(obj))};
+/* R-03: атомарная запись tmp→fsync→rename (исключает «рваные» файлы) */
+async function atomicWrite(f,data){
+  const tmp=f+'.tmp-'+process.pid+'-'+randomBytes(4).toString('hex');
+  const fh=await open(tmp,'w');
+  try{await fh.writeFile(data);await fh.sync();}finally{await fh.close()}
+  await rename(tmp,f);
+}
+const save=async(f,obj)=>{await atomicWrite(f,JSON.stringify(obj))};
+const log=(...a)=>console.log(...a);
+/* R-09/SRV-19: защита CSV от формульной инъекции (=,+,-,@ в начале ячейки) */
+const csvSafe=v=>{const s=String(v==null?'':v);return /^[=+\-@\t\r]/.test(s)?"'"+s:s};
+/* R-01: безопасное приведение пользовательского ввода к строке (объекты не роняют String()) */
+const safeStr=(v,n=200)=>{if(typeof v==='string')return v.slice(0,n);if(v==null)return '';if(typeof v==='number'||typeof v==='boolean')return String(v).slice(0,n);return ''};
+/* R-01: лимиты тела запросов */
+const BODY_MAX=+(E('PT_BODY_MAX_MB')||2)*1024*1024;
+const OCR_BODY_MAX=+(E('PT_OCR_MAX_MB')||20)*1024*1024;
+const WS_MAX=+(E('PT_WS_MAX_MB')||16)*1024*1024;
+function readBody(req,max){
+  return new Promise((resolve,reject)=>{
+    let body='',n=0,done=false;
+    req.on('data',c=>{if(done)return;n+=c.length;
+      if(n>max){done=true;req.pause();const e=new Error('payload too large');e.httpCode=413;reject(e);return}
+      body+=c;});
+    req.on('end',()=>{if(!done){done=true;resolve(body)}});
+    req.on('error',e=>{if(!done){done=true;reject(e)}});
+    req.on('aborted',()=>{if(!done){done=true;const e=new Error('aborted');e.httpCode=400;reject(e)}});
+  });
+}
 const sha256=s=>createHash('sha256').update(s).digest('hex');
 const hashPin=pin=>'s2$'+sha256('planTabel$'+pin);
 const gzEnc=obj=>GZ_PREFIX+gzipSync(Buffer.from(JSON.stringify(obj),'utf8')).toString('base64');
@@ -113,10 +161,10 @@ const AUDIT_MEM=[];
 
 /* ---------- матрица ролей (зеркалит клиентскую ROLE_PERM) ---------- */
 const ROLE_PERM={
-  admin:{admin:1,edit:1,staff:1,import:1,sign:1,chat:1},
-  hr:{edit:1,staff:1,import:1,sign:1,chat:1},
-  editor:{edit:1,sign:1,chat:1},
-  tab:{edit:1,planOnly:1,chat:1},
+  admin:{admin:1,edit:1,staff:1,import:1,sign:1,chat:1,brig:1,budget:1},
+  hr:{edit:1,staff:1,import:1,sign:1,chat:1,brig:1,budget:1},
+  editor:{edit:1,sign:1,chat:1,brig:1},
+  tab:{edit:1,planOnly:1,chat:1,brig:1},
   viewer:{chat:0}
 };
 function permsOf(u){
@@ -139,31 +187,51 @@ const findUser=l=>USERS?USERS.find(u=>u.login===l):null;
 /* 3.34: SSO — разрешение пользователя по доверенному заголовку (с авторегистрацией) */
 async function ssoUser(login,name){
   if(!USERS||!SSO_HEADER)return null;
-  login=String(login||'').trim().slice(0,60);
+  login=safeStr(login,60).trim();
   if(!login)return null;
   let u=findUser(login);
   if(!u){
     if(!SSO_PROVISION)return null;
-    u={login,pinHash:'',role:SSO_ROLE,emp:null,allow:[],deny:[],modsOff:[],blocked:false,sso:true};
-    if(name)u.name=String(name).slice(0,80);
+    const role=(SSO_ROLE==='admin'&&!SSO_ALLOW_ADMIN)?'viewer':SSO_ROLE;
+    u={login,pinHash:'',role,emp:null,allow:[],deny:[],modsOff:[],blocked:false,sso:true};
+    if(name)u.name=safeStr(name,80);
     USERS.push(u);await saveUsers();
-    await audit('sso-provision','авторегистрация через SSO: '+login+' ('+SSO_ROLE+')');
+    await audit('sso-provision','авторегистрация через SSO: '+login+' ('+role+')');
   }
   if(u.blocked)return null;
+  if(u.role==='admin'&&!SSO_ALLOW_ADMIN){await audit('sso-deny','SSO-вход под admin запрещён (PT_SSO_ALLOW_ADMIN!=1): '+login);return null}
   MET.sso++;
   return u;
 }
-loadUsers();
+await loadUsers();
 
 /* ---------- токены сессий ---------- */
-const TOKENS=new Map();   /* token -> {login,role,emp,allow,deny,modsOff,ts} */
+const TOKENS=new Map();   /* token -> {login,ts,exp} — права НЕ хранятся в токене (R-05) */
+const TOKEN_TTL=+(E('PT_TOKEN_TTL_H')||12)*3600000;
 function issueToken(u){
   const t=randomBytes(24).toString('base64url');
-  TOKENS.set(t,{login:u.login,role:u.role||'viewer',emp:u.emp||null,
-    allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],ts:now()});
+  TOKENS.set(t,{login:u.login,ts:now(),exp:now()+TOKEN_TTL});
   return t;
 }
-const tokUser=t=>{const s=t&&TOKENS.get(t);return s||null};
+/* R-05: живая авторизация — права/блокировка/роль берутся из USERS на каждый запрос;
+   удалённый/заблокированный/просроченный токен недействителен немедленно */
+function tokUser(t){
+  const s=t&&TOKENS.get(t);if(!s)return null;
+  if(s.exp&&now()>s.exp){TOKENS.delete(t);return null}
+  const u=findUser(s.login);
+  if(!u||u.blocked){TOKENS.delete(t);return null}
+  return{login:u.login,role:u.role||'viewer',emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],ts:s.ts};
+}
+function invalidateTokens(login){
+  for(const[t,s]of TOKENS)if(s.login===login)TOKENS.delete(t);
+  for(const[c,l]of ADMIN_SESSIONS)if(l===login)ADMIN_SESSIONS.delete(c);
+}
+setInterval(()=>{for(const[t,s]of TOKENS)if(s.exp&&now()>s.exp)TOKENS.delete(t)},60000).unref?.();
+/* R-07: защита от перебора PIN — экспоненциальная задержка по логину+IP */
+const LOGIN_FAILS=new Map();
+function loginLocked(key){const r=LOGIN_FAILS.get(key);return r&&r.until>now()?Math.ceil((r.until-now())/1000):0}
+function noteLoginFail(key){const r=LOGIN_FAILS.get(key)||{count:0,until:0};r.count++;r.until=now()+Math.min(30000,500*Math.pow(2,Math.min(r.count,8)));LOGIN_FAILS.set(key,r)}
+function noteLoginOk(key){LOGIN_FAILS.delete(key)}
 const ANON={login:'',role:'viewer',emp:null,allow:[],deny:[],modsOff:[]};
 function authOf(msg,sock){
   if(!USERS)return{u:{login:(msg&&msg.by)||sock.by||'',role:'admin',emp:null,allow:[],deny:[],modsOff:[]},need:false};
@@ -174,16 +242,27 @@ function authOf(msg,sock){
 /* ---------- квоты публикаций ---------- */
 const QUOTAS={};   /* role -> лимит в сутки */
 (E('PT_QUOTA')||'').split(',').forEach(p=>{const[k,v]=p.split(':');if(k&&+v>0)QUOTAS[k.trim()]=+v});
+/* ===== 3.55: часовые квоты PUT /api/v1/brigades по ролям ===== */
+const BRIG_QUOTAS={};
+(E('PT_BRIG_QUOTA')||'').split(',').forEach(p=>{const[k,v]=p.split(':');if(k&&+v>0)BRIG_QUOTAS[k.trim()]=+v});
+const BRIG_QUOTA_USED={};
+const brigHourKey=()=>Math.floor(now()/3600000);
+function brigQuotaLeft(role){
+  const q=BRIG_QUOTAS[role||''];if(!q)return Infinity;
+  const used=BRIG_QUOTA_USED[(role||'')+':'+brigHourKey()]||0;
+  return Math.max(0,q-used);
+}
+function brigQuotaUse(role){BRIG_QUOTA_USED[(role||'')+':'+brigHourKey()]=(BRIG_QUOTA_USED[(role||'')+':'+brigHourKey()]||0)+1}
 const QUOTA_USED={};   /* 'role|YYYY-MM-DD' -> n */
+const localDay=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 function quotaLeft(role){
   const lim=QUOTAS[role];if(lim==null)return null;
-  const day=new Date().toISOString().slice(0,10);
-  const used=QUOTA_USED[role+'|'+day]||0;
+  const used=QUOTA_USED[role+'|'+localDay()]||0;
   return Math.max(0,lim-used);
 }
 function quotaUse(role){
   if(QUOTAS[role]==null)return;
-  const day=new Date().toISOString().slice(0,10),k=role+'|'+day;
+  const k=role+'|'+localDay();
   QUOTA_USED[k]=(QUOTA_USED[k]||0)+1;
 }
 
@@ -196,12 +275,16 @@ const DB_FILE=E('PT_DB')?path.resolve(E('PT_DB')):null;
 const CANON_KEY=E('PT_CANON_KEY')||'';
 let DB=null;
 const requireSql=createRequire(import.meta.url);
+const CANON_SALT=randomBytes(16).toString('base64');
+const _keyCache=new Map();
+function deriveKey(saltB64){if(_keyCache.has(saltB64))return _keyCache.get(saltB64);
+  const k=scryptSync(CANON_KEY,Buffer.from(saltB64,'base64'),32);_keyCache.set(saltB64,k);return k}
 function encWrap(obj){
   if(!CANON_KEY)return JSON.stringify(obj);
   const iv=randomBytes(12);
-  const c=createCipheriv('aes-256-gcm',createHash('sha256').update(CANON_KEY).digest(),iv);
+  const c=createCipheriv('aes-256-gcm',deriveKey(CANON_SALT),iv);
   const data=Buffer.concat([c.update(JSON.stringify(obj),'utf8'),c.final()]);
-  return JSON.stringify({enc:'aes-256-gcm',iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')});
+  return JSON.stringify({enc:'aes-256-gcm',kdf:'scrypt',salt:CANON_SALT,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')});
 }
 function decWrap(txt){
   if(txt==null)return null;
@@ -209,7 +292,8 @@ function decWrap(txt){
   if(o&&o.enc==='aes-256-gcm'){
     if(!CANON_KEY)return null;
     try{
-      const d=createDecipheriv('aes-256-gcm',createHash('sha256').update(CANON_KEY).digest(),Buffer.from(o.iv,'base64'));
+      const key=o.kdf==='scrypt'?deriveKey(o.salt):createHash('sha256').update(CANON_KEY).digest();
+      const d=createDecipheriv('aes-256-gcm',key,Buffer.from(o.iv,'base64'));
       d.setAuthTag(Buffer.from(o.tag,'base64'));
       return JSON.parse(Buffer.concat([d.update(Buffer.from(o.data,'base64')),d.final()]).toString('utf8'));
     }catch(e){return null}
@@ -249,11 +333,39 @@ async function loadCanon(){
     }catch(e){await audit('db-error','SQLite: '+String(e.message||e).slice(0,160))}
   }
   const txt=await readFile(CANON_FILE,'utf8').catch(()=>null);
-  CANON=txt?decWrap(txt):null;
+  let c=txt?decWrap(txt):null;
+  if(txt&&c){
+    const sum=await readFile(CANON_FILE+'.sha256','utf8').catch(()=>null);
+    if(sum&&sum.trim()!==sha256(txt)){await audit('canon-corrupt','контрольная сумма канона не совпала — восстановление из истории/копии');c=null}
+  }
+  if(txt&&!c){
+    const rec=await recoverCanon();
+    if(rec){const src=rec._src;delete rec._src;CANON=rec;
+      await audit('canon-recover','канон восстановлен из '+src+' (counter='+rec.counter+')');
+      await persistCanon();return}
+    await audit('canon-corrupt','канон повреждён, восстановление не удалось — пустой старт (опубликуйте базу заново)');
+  }
+  CANON=c;
   /* миграция JSON → SQLite при первом запуске с PT_DB */
   if(DB_FILE&&CANON)await persistCanon();
 }
-async function persistCanon(){
+/* R-03: поиск последней валидной записи истории/бэкапа для восстановления */
+async function recoverCanon(){
+  try{
+    const files=(await readdir(HIST_DIR)).filter(f=>f.endsWith('.json')).sort().reverse();
+    for(const f of files){const o=decWrap(await readFile(path.join(HIST_DIR,f),'utf8').catch(()=>null));
+      if(o&&o.counter!=null&&(o.gz||o.data)){o._src='hist/'+f;return o}}
+  }catch(e){}
+  try{
+    const files=(await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')).sort().reverse();
+    for(const f of files){const b=decWrap(await readFile(path.join(BACKUP_DIR,f),'utf8').catch(()=>null));
+      if(b&&b.canon&&b.canon.counter!=null){return{...b.canon,_src:'backup/'+f}}}
+  }catch(e){}
+  return null;
+}
+let _persistChain=Promise.resolve();
+function persistCanon(){_persistChain=_persistChain.then(()=>_persistCanonImpl()).catch(e=>{});return _persistChain}
+async function _persistCanonImpl(){
   if(CANON&&!CANON.gz&&CANON.data){try{CANON.gz=gzEnc(JSON.parse(CANON.data));CANON.data=null}catch(e){}}
   if(DB){
     try{
@@ -263,14 +375,14 @@ async function persistCanon(){
       const cutoff=now()-(+(E('PT_HIST_DAYS')||30))*864e5;
       DB.run('DELETE FROM hist WHERE ts<'+cutoff);
       const bytes=Buffer.from(DB.export());
-      await writeFile(DB_FILE,CANON_KEY?encWrap({dbB64:bytes.toString('base64')}):bytes);
+      await atomicWrite(DB_FILE,CANON_KEY?encWrap({dbB64:bytes.toString('base64')}):bytes);
       return;
     }catch(e){await audit('db-error','SQLite persist: '+String(e.message||e).slice(0,160))}
   }
-  try{await writeFile(CANON_FILE,encWrap(CANON))}catch(e){}
+  try{const cw=encWrap(CANON);await atomicWrite(CANON_FILE,cw);await atomicWrite(CANON_FILE+'.sha256',sha256(cw))}catch(e){await audit('persist-error','запись канона: '+String(e.message||e).slice(0,160))}
   try{
     await mkdir(HIST_DIR,{recursive:true});
-    if(CANON)await writeFile(path.join(HIST_DIR,`${String(CANON.counter).padStart(6,'0')}-${CANON.ts}.json`),encWrap(CANON));
+    if(CANON)await atomicWrite(path.join(HIST_DIR,`${String(CANON.counter).padStart(6,'0')}-${CANON.ts}.json`),encWrap(CANON));
     let files=(await readdir(HIST_DIR)).sort();
     while(files.length>50){const f=files.shift();await unlink(path.join(HIST_DIR,f)).catch(()=>{})}
     /* 3.22: ротация по возрасту (имя файла содержит ts) */
@@ -301,6 +413,16 @@ const persistXchg=()=>save(XCHG_FILE,{items:XCHG.items.slice(0,XCHG_MAX)}).catch
 let XMAP=await j(MAP_FILE,{items:[],ts:0,by:''});
 if(!XMAP||!Array.isArray(XMAP.items))XMAP={items:[],ts:0,by:''};
 const persistXmap=()=>save(MAP_FILE,XMAP).catch(()=>{});
+/* ===== 3.49: общий справочник бригад ротаций (GET/PUT /api/v1/brigades) ===== */
+const BRIG_FILE=path.resolve(E('PT_BRIG_FILE')||path.join(__dirname,'plan-tabel-brigades.json'));
+let BRIG=await j(BRIG_FILE,{items:[],ts:0,by:''});
+if(!BRIG||!Array.isArray(BRIG.items))BRIG={items:[],ts:0,by:''};
+const persistBrig=()=>save(BRIG_FILE,BRIG).catch(()=>{});
+/* ===== 3.53: общий справочник лимитов ФОТ (GET/PUT /api/v1/budgets) ===== */
+const BUDG_FILE=path.resolve(E('PT_BUDGET_FILE')||path.join(__dirname,'plan-tabel-budgets.json'));
+let BUDG=await j(BUDG_FILE,{items:{},ts:0,by:''});
+if(!BUDG||typeof BUDG.items!=='object'||Array.isArray(BUDG.items))BUDG={items:{},ts:0,by:''};
+const persistBudg=()=>save(BUDG_FILE,BUDG).catch(()=>{});
 /* коды унифицированной формы Т-13 (зеркалит клиентский T13_REASONS) */
 const T13_CODES=['Я','Н','РВ','С','К','ОТ','ОД','Б','ДО','У','ПР','НН','НС','В'];
 function buildAutoMap(st){
@@ -363,6 +485,8 @@ function findAppFile(){
   }catch(e){return null}
 }
 const APP_FILE=findAppFile();
+/* SRV-27: кэш HTML-буфера (не перечитывать 14 MB на каждый запрос) */
+let _appCache=null,_appMtime=0,_appSize=0;
 
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
   '.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json',
@@ -373,12 +497,19 @@ const server=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://x');
   const p=u.pathname;
   try{
-    if(p.startsWith('/api/v1/')){return apiHttp(req,res,u,p)}   /* 3.30: REST API */
+    if((p==='/metrics'||p==='/status')&&METRICS_TOKEN){
+      const mt=String(req.headers.authorization||'').replace(/^Bearer /i,'')||u.searchParams.get('token')||'';
+      if(mt!==METRICS_TOKEN){res.writeHead(401,{'Content-Type':'text/plain; charset=utf-8'});return res.end('требуется токен мониторинга (PT_METRICS_TOKEN)')}
+    }
+    if(p.startsWith('/api/v1/')){return await apiHttp(req,res,u,p)}   /* 3.30: REST API · R-01: await для перехвата отказов */
     if(p==='/'||p==='/index.html'){
       if(!APP_FILE||!existsSync(APP_FILE)){res.writeHead(404,{'Content-Type':'text/plain; charset=utf-8'});return res.end('PT_FILE не задан и HTML приложения не найден рядом с сервером')}
-      const buf=await readFile(APP_FILE);
-      res.writeHead(200,{'Content-Type':MIME['.html'],'Cache-Control':'no-store'});
-      return res.end(buf);
+      const st=await stat(APP_FILE);
+      const etag='W/"'+st.size+'-'+Math.round(st.mtimeMs)+'"';
+      if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':'no-cache'});return res.end()}
+      if(!_appCache||_appMtime!==st.mtimeMs||_appSize!==st.size){_appCache=await readFile(APP_FILE);_appMtime=st.mtimeMs;_appSize=st.size}
+      res.writeHead(200,{'Content-Type':MIME['.html'],'Cache-Control':'no-cache','ETag':etag});
+      return res.end(_appCache);
     }
     if(p==='/health'){
       res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -433,11 +564,11 @@ const server=http.createServer(async(req,res)=>{
         <h2>🛰 Узел синхронизации WFM ${VER}</h2><pre style="background:#141c2e;padding:14px;border-radius:10px">${JSON.stringify(body,null,2).replace(/</g,'&lt;')}</pre>
         <p><a style="color:#7fb0ff" href="/">Открыть приложение</a> · <a style="color:#7fb0ff" href="/admin">Администрирование</a></p>`);
     }
-    if(p==='/admin'||p.startsWith('/admin/')){return adminHttp(req,res,u)}
+    if(p==='/admin'||p.startsWith('/admin/')){return await adminHttp(req,res,u)}
     if(p.startsWith('/ocr/')){
       const rel=decodeURIComponent(p.slice(5)).replace(/\.\./g,'');
-      const f=path.join(OCR_DIR,rel);
-      if(!f.startsWith(OCR_DIR)||!existsSync(f)){res.writeHead(404);return res.end('not found')}
+      const f=path.resolve(OCR_DIR,rel);
+      if((f!==OCR_DIR&&!f.startsWith(OCR_DIR+path.sep))||!existsSync(f)){res.writeHead(404);return res.end('not found')}
       const buf=await readFile(f);
       res.writeHead(200,{'Content-Type':MIME[path.extname(f)]||'application/octet-stream','Cache-Control':'public, max-age=3600'});
       return res.end(buf);
@@ -587,26 +718,31 @@ async function xchgRetry(id,AU){
 /* ---------- 3.30: REST API /api/v1 (токены те же, что у WS) ---------- */
 async function apiHttp(req,res,u,p){
   const sendJ=(code,obj)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-  let body='';for await(const c of req)body+=c;
+  const max=p==='/api/v1/ocr'?OCR_BODY_MAX:BODY_MAX;
+  let body='';try{body=await readBody(req,max)}catch(e){return sendJ(e.httpCode===413?413:400,{err:e.httpCode===413?'тело запроса слишком большое (лимит '+Math.round(max/1048576)+' MB)':'ошибка чтения тела запроса'})}
   let m={};try{m=JSON.parse(body||'{}')}catch(e){}
+  if(!USERS&&['POST','PUT'].includes(req.method)&&p!=='/api/v1/login'&&!String(req.headers['content-type']||'').includes('application/json'))return sendJ(415,{err:'ожидается Content-Type: application/json'});
   const tok=String(req.headers.authorization||'').replace(/^Bearer /i,'')||u.searchParams.get('token')||'';
   let su=tokUser(tok);
   /* 3.34: SSO — доверенный заголовок реверс-прокси для REST */
-  if(!su&&USERS&&SSO_HEADER&&p!=='/api/v1/login'){
+  if(!su&&USERS&&SSO_HEADER&&p!=='/api/v1/login'&&ssoTrusted(req)){
     const hl=String(req.headers[SSO_HEADER]||'');
     if(hl){
       const usr=await ssoUser(hl,SSO_NAME_HEADER?String(req.headers[SSO_NAME_HEADER]||''):'');
-      if(usr){su=TOKENS.get(issueToken(usr));await audit('sso-auth','REST-вход через SSO: '+usr.login,{login:usr.login});}
+      if(usr){su=tokUser(issueToken(usr));await audit('sso-auth','REST-вход через SSO: '+usr.login,{login:usr.login});}
     }
   }
   const AU=USERS?(su||ANON):{login:String(m.by||'api').slice(0,40),role:'admin',emp:null,allow:[],deny:[],modsOff:[]};
   if(USERS&&!su&&p!=='/api/v1/login')return sendJ(401,{err:'требуется аутентификация: POST /api/v1/login {login,pin}'});
   if(p==='/api/v1/login'){
     if(!USERS)return sendJ(400,{err:'аутентификация выключена (нет PT_USERS_FILE): API доступно без токена'});
-    const usr=findUser(String(m.login||''));
+    const lk='rest:'+safeStr(m.login,60)+':'+(req.socket.remoteAddress||'');
+    const lock=loginLocked(lk);if(lock)return sendJ(429,{err:'слишком много попыток входа, повторите через '+lock+' с'});
+    const usr=findUser(safeStr(m.login,60));
     const h=String((usr&&usr.pinHash)||'');
-    const pinOk=h&&(h===hashPin(String(m.pin||''))||(!h.startsWith('s2$')&&!h.startsWith('fb$')&&h===String(m.pin)));
-    if(!usr||usr.blocked||!pinOk){await audit('auth-fail','REST: неверный вход '+String(m.login||'').slice(0,40));return sendJ(401,{err:'Неверная пара логин/PIN'})}
+    const pinOk=h&&h===hashPin(safeStr(m.pin,64));
+    if(!usr||usr.blocked||!pinOk){noteLoginFail(lk);await audit('auth-fail','REST: неверный вход '+safeStr(m.login,40));return sendJ(401,{err:'Неверная пара логин/PIN'})}
+    noteLoginOk(lk);
     const tk=issueToken(usr);
     await audit('auth-ok','REST вход: '+usr.login+' ('+(usr.role||'viewer')+')');
     return sendJ(200,{ok:1,token:tk,role:usr.role||'viewer',emp:usr.emp||null});
@@ -662,7 +798,7 @@ async function apiHttp(req,res,u,p){
       {rows:rows.length,period:mk,mapped,warnings:warnings.length},null,AU.login,{period:mk});
     if((u.searchParams.get('fmt')||'json')==='csv'){
       const csv=['Табельный;ФИО;Дата;ДеньНед;План;Факт',
-        ...rows.map(r=>[r.tab,r.name,r.date,r.dow,r.plan,r.fact].map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(';'))].join('\r\n');
+        ...rows.map(r=>[r.tab,r.name,r.date,r.dow,r.plan,r.fact].map(x=>'"'+csvSafe(x).replace(/"/g,'""')+'"').join(';'))].join('\r\n');
       res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Cache-Control':'no-store',
         'Content-Disposition':'attachment; filename="tabel-'+mk+'.csv"'});
       return res.end('\ufeff'+csv);
@@ -700,7 +836,7 @@ async function apiHttp(req,res,u,p){
   if(p==='/api/v1/signal'&&req.method==='POST'){
     if(USERS&&!can(AU,'admin'))return sendJ(403,{err:'нужны права администратора'});
     const sig={sid:'sig'+now().toString(36)+Math.random().toString(36).slice(2,6),ts:now(),
-      sev:m.sev==='crit'?'crit':'warn',text:String(m.text||'').slice(0,300),by:AU.login||'api'};
+      sev:m.sev==='crit'?'crit':'warn',text:safeStr(m.text,300),by:AU.login||'api'};
     SIGS.sigs.unshift(sig);if(SIGS.sigs.length>600)SIGS.sigs.length=600;
     await persistSigs();broadcast({type:'signal',...sig});
     await audit('signal',sig.sev+': '+sig.text,{by:AU.login,sid:sig.sid});
@@ -766,7 +902,116 @@ async function apiHttp(req,res,u,p){
     if(!r.ok)return sendJ(400,r);
     return sendJ(200,r);
   }
-  return sendJ(404,{err:'неизвестный метод API; см. README: /api/v1 login|canon|push|ops|sigs|signal|users|tabel|skud|ocr|xchg/map|xchg/log|xchg/retry'});
+  /* ===== 3.56: серверный скан покрытия по канону ===== */
+  if(p==='/api/v1/coverage'&&req.method==='GET'){
+    const st=canonDecode(CANON);
+    if(!st)return sendJ(409,{err:'на сервере нет канона — сначала полная публикация'});
+    const y=+(u.searchParams.get('y')||0),m=+(u.searchParams.get('m')||0);
+    if(!y||!m||m<1||m>12)return sendJ(400,{err:'ожидается ?y=YYYY&m=M'});
+    const deptId=String(u.searchParams.get('dept')||'');
+    const mode=u.searchParams.get('mode')==='work'?'work':'duty';
+    const dp=(st.departments||[]).find(x=>x.id===deptId)||null;
+    let need=+(u.searchParams.get('need')||0);
+    if(!need&&dp)need=dp.minDuty||0;
+    const es=(st.employees||[]).filter(e=>!e.fired&&(!deptId||e.deptId===deptId));
+    const mk3=`${y}-${String(m).padStart(2,'0')}`,DIM=new Date(y,m,0).getDate();
+    const pm=st.plan&&st.plan[mk3]||{};
+    const reasons=st.reasons||[];
+    const days=[];let defDays=0,worst=0;
+    for(let d=1;d<=DIM;d++){
+      let plan=0;
+      es.forEach(e=>{
+        const raw=pm[e.id]&&pm[e.id][d];if(!raw)return;
+        const code=String(raw).split('/')[0];
+        const r=reasons.find(x=>x.code===code);
+        if(!r)return;
+        const hit=mode==='duty'?r.cat==='duty':(r.coeff>0&&r.cat!=='off');
+        if(hit)plan++;
+      });
+      const deficit=Math.max(0,need-plan);
+      if(deficit>0){defDays++;worst=Math.max(worst,deficit)}
+      days.push({d,plan,need,deficit});
+    }
+    return sendJ(200,{ok:1,y,m,dept:deptId,need,mode,days,defDays,worst,counter:CANON?CANON.counter:0,ts:now()});
+  }
+  /* ===== 3.49: серверный контур бригад ротаций ===== */
+  if(p==='/api/v1/brigades'&&req.method==='GET'){
+    return sendJ(200,{ok:1,items:BRIG.items,ts:BRIG.ts||0,by:BRIG.by||'',total:BRIG.items.length});
+  }
+  if(p==='/api/v1/brigades'&&(req.method==='PUT'||req.method==='POST')){
+    if(USERS&&!can(AU,'staff')&&!can(AU,'admin')&&!can(AU,'brig'))return sendJ(403,{err:'нужны права brig, staff или администратора'});
+    if(brigQuotaLeft(AU.role||'anon')===0){
+      await audit('brig-quota','превышена часовая квота PUT бригад для роли '+(AU.role||'anon'),{login:AU.login});
+      return sendJ(429,{err:'часовая квота PUT бригад исчерпана',retryAfterMin:60-new Date().getMinutes()});
+    }
+    if(!Array.isArray(m.items))return sendJ(400,{err:'ожидается {items:[{id,name,patId,anchor,offset,members,ts?}]}'});
+    if(m.items.length>200)return sendJ(400,{err:'слишком много бригад (максимум 200)'});
+    const errors=[];const byId={};BRIG.items.forEach(it=>byId[it.id]=it);
+    let touched=0;
+    m.items.forEach(it=>{
+      const id=String(it.id||'').slice(0,40);
+      if(!id){errors.push({err:'пустой id бригады'});return}
+      const rec={id,
+        name:String(it.name||'').slice(0,80)||('бригада '+id),
+        patId:String(it.patId||'').slice(0,40),
+        anchor:String(it.anchor||'').slice(0,10),
+        offset:Math.max(0,Math.min(60,Math.round(+it.offset||0))),
+        members:Array.isArray(it.members)?it.members.slice(0,200).map(x=>String(x).slice(0,40)):[],
+        ts:+it.ts||now()};
+      /* 3.59: роли бригады — только участники, значения lead|member, бригадир один */
+      const roles359={};
+      if(it.roles&&typeof it.roles==='object')Object.entries(it.roles).slice(0,200).forEach(([eid359,rl359])=>{
+        if(rec.members.includes(String(eid359))&&(rl359==='lead'||rl359==='member'))roles359[String(eid359)]=rl359});
+      const leads359=Object.keys(roles359).filter(x=>roles359[x]==='lead');
+      leads359.slice(1).forEach(x=>{roles359[x]='member'});
+      rec.roles=roles359;
+      const ex=byId[id];
+      if(ex&&(ex.ts||0)>rec.ts)return;   /* last-write-wins по ts */
+      byId[id]=rec;touched++;
+    });
+    if(errors.length)return sendJ(400,{ok:0,errors});
+    brigQuotaUse(AU.role||'anon');
+    BRIG={items:Object.values(byId),ts:now(),by:AU.login||'api'};
+    await persistBrig();
+    broadcast({type:'brigades',ts:BRIG.ts,by:BRIG.by,total:BRIG.items.length});
+    await audit('brigades','справочник бригад: сохранено/обновлено '+touched+' из '+BRIG.items.length,{login:AU.login});
+    return sendJ(200,{ok:1,saved:touched,total:BRIG.items.length,ts:BRIG.ts,by:BRIG.by,quotaLeft:brigQuotaLeft(AU.role||'anon')===Infinity?null:brigQuotaLeft(AU.role||'anon')});
+  }
+  /* ===== 3.53: лимиты ФОТ по подразделениям и месяцам ===== */
+  if(p==='/api/v1/budgets'&&req.method==='GET'){
+    return sendJ(200,{ok:1,items:BUDG.items,ts:BUDG.ts||0,by:BUDG.by||'',total:Object.keys(BUDG.items).length});
+  }
+  if(p==='/api/v1/budgets'&&(req.method==='PUT'||req.method==='POST')){
+    if(USERS&&!can(AU,'staff')&&!can(AU,'admin')&&!can(AU,'budget'))return sendJ(403,{err:'нужны права staff, admin или budget'});
+    if(!m.items||typeof m.items!=='object'||Array.isArray(m.items))return sendJ(400,{err:'ожидается {items:{"YYYY-MM":{deptId:лимит|null}}}'});
+    const mks=Object.keys(m.items);
+    if(mks.length>240)return sendJ(400,{err:'слишком много месяцев (максимум 240)'});
+    const errors=[];let touched=0;
+    mks.forEach(mk=>{
+      if(!/^\d{4}-\d{2}$/.test(mk)||+mk.slice(5,7)<1||+mk.slice(5,7)>12){errors.push({mk,err:'формат месяца YYYY-MM (01–12)'});return}
+      const lim=m.items[mk];
+      if(!lim||typeof lim!=='object'||Array.isArray(lim)){errors.push({mk,err:'ожидается объект лимитов по подразделениям'});return}
+      const deps=Object.keys(lim);
+      if(deps.length>100){errors.push({mk,err:'слишком много подразделений (максимум 100)'});return}
+      const rec={limits:{},ts:+lim.ts||now(),by:AU.login||'api'};
+      deps.forEach(did=>{
+        if(did==='ts'||did==='by')return;
+        const v=lim[did];
+        if(v!==null&&(typeof v!=='number'||!isFinite(v)||v<0)){errors.push({mk,dept:did,err:'лимит — число ≥ 0 или null'});return}
+        rec.limits[String(did).slice(0,40)]=v;
+      });
+      const ex=BUDG.items[mk];
+      if(ex&&(ex.ts||0)>rec.ts)return;   /* last-write-wins по ts месяца */
+      BUDG.items[mk]=rec;touched++;
+    });
+    if(errors.length)return sendJ(400,{ok:0,errors});
+    BUDG.ts=now();BUDG.by=AU.login||'api';
+    await persistBudg();
+    broadcast({type:'budgets',ts:BUDG.ts,by:BUDG.by,total:Object.keys(BUDG.items).length});
+    await audit('budgets','лимита ФОТ: месяцев обновлено '+touched+' из '+Object.keys(BUDG.items).length,{login:AU.login});
+    return sendJ(200,{ok:1,saved:touched,total:Object.keys(BUDG.items).length,ts:BUDG.ts,by:BUDG.by});
+  }
+  return sendJ(404,{err:'неизвестный метод API; см. README: /api/v1 login|canon|push|ops|sigs|signal|users|tabel|skud|ocr|xchg/map|xchg/log|xchg/retry|brigades'});
 }
 
 /* ---------- /admin ---------- */
@@ -790,14 +1035,16 @@ async function adminHttp(req,res,u){
     }
   }
   if(req.method==='POST'&&u.pathname==='/admin/login'){
-    let b='';for await(const c of req)b+=c;
+    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){return send(413,adminLoginPage('Слишком большой запрос.'),'text/html; charset=utf-8')}
     let login='',pin='';
-    if(b.startsWith('{')){const o=JSON.parse(b||'{}');login=o.login;pin=o.pin}
-    else{const q=new URLSearchParams(b);login=q.get('login');pin=q.get('pin')}
-    const usr=findUser(login||'');
+    if(b.startsWith('{')){let o;try{o=JSON.parse(b||'{}')}catch(e){return send(400,adminLoginPage('Неверный формат запроса.'),'text/html; charset=utf-8')}login=safeStr(o.login,60);pin=safeStr(o.pin,64)}
+    else{const q=new URLSearchParams(b);login=safeStr(q.get('login'),60);pin=safeStr(q.get('pin'),64)}
+    const lk='adm:'+login+':'+(req.socket.remoteAddress||'');
+    const lock=loginLocked(lk);if(lock)return send(429,adminLoginPage('Слишком много попыток входа. Повторите через '+lock+' с.'),'text/html; charset=utf-8');
+    const usr=findUser(login);
     const h=String((usr&&usr.pinHash)||'');
-    const pinOk=h&&(h===hashPin(pin||'')||(!h.startsWith('s2$')&&!h.startsWith('fb$')&&h===String(pin)));
-    if(usr&&!usr.blocked&&pinOk){
+    const pinOk=h&&h===hashPin(pin);
+    if(usr&&!usr.blocked&&pinOk){noteLoginOk(lk);
       if(!can(usr,'admin')){
         await audit('admin-deny','отказ входа в /admin: нет прав admin',{login:usr.login,ip:req.socket.remoteAddress});
         return send(403,adminLoginPage('Учётка не имеет прав администратора.'),'text/html; charset=utf-8');
@@ -807,6 +1054,7 @@ async function adminHttp(req,res,u){
       res.writeHead(302,{'Set-Cookie':`ptadm=${c2}; Path=/; HttpOnly; SameSite=Strict`,'Location':'/admin'});
       return res.end();
     }
+    noteLoginFail(lk);
     return send(401,adminLoginPage('Неверная пара логин/PIN.'),'text/html; charset=utf-8');
   }
   if(u.pathname==='/admin'&&!USERS||u.pathname==='/admin'&&USERS&&adminUser){
@@ -814,7 +1062,7 @@ async function adminHttp(req,res,u){
     return res.end(adminPage());
   }
   if(u.pathname==='/admin/api'){
-    let b='';for await(const c of req)b+=c;
+    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){return send(413,JSON.stringify({err:'слишком большой запрос'}))}
     let m={};try{m=JSON.parse(b||'{}')}catch(e){}
     return send(200,JSON.stringify(await adminApi(m,adminUser||{login:'local',role:'admin'})));
   }
@@ -840,7 +1088,7 @@ async function adminApi(m,au){
   if(act==='auditCsv'){   /* 3.21: выгрузка журнала сервера в CSV */
     let lines=[];
     try{lines=(await readFile(AUDIT_FILE,'utf8')).trim().split('\n')}catch(e){}
-    const esc=v=>{v=String(v==null?'':v);return /[";\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+    const esc=v=>{v=csvSafe(v);return /[";\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
     const csv='ts;iso;ev;detail;login\n'+lines.map(l=>{try{const o=JSON.parse(l);
       return [o.ts,new Date(o.ts||0).toISOString(),o.ev,o.detail,o.login||''].map(esc).join(';')}catch(e){return ''}}).filter(Boolean).join('\n');
     return{ok:1,csv};
@@ -852,26 +1100,31 @@ async function adminApi(m,au){
     const ex=findUser(u.login);
     if(ex)Object.assign(ex,{role:u.role||ex.role,emp:u.emp!==undefined?u.emp:ex.emp,
       allow:u.allow||ex.allow,deny:u.deny||ex.deny,modsOff:u.modsOff||ex.modsOff,blocked:!!u.blocked});
-    else USERS.push({login:u.login,pinHash:u.pin?hashPin(u.pin):hashPin('0000'),role:u.role||'viewer',
-      emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});
-    await saveUsers();broadcastPerms(findUser(u.login));
+    else{
+      const np=safeStr(u.pin,64);
+      if(np.length<6)return{ok:0,err:'для нового пользователя нужен PIN не короче 6 символов (дефолтный PIN запрещён)'};
+      USERS.push({login:safeStr(u.login,60),pinHash:hashPin(np),role:u.role||'viewer',
+        emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});
+    }
+    await saveUsers();invalidateTokens(safeStr(u.login,60));broadcastPerms(findUser(u.login));
     await audit('user-save','пользователь сохранён: '+u.login,{by:au.login});
     return{ok:1};
   }
   if(act==='userDel'){
     if(!USERS)return{ok:0};
-    USERS=USERS.filter(x=>x.login!==m.login);await saveUsers();
+    USERS=USERS.filter(x=>x.login!==m.login);await saveUsers();invalidateTokens(m.login);
     await audit('user-del','удалён пользователь '+m.login,{by:au.login});return{ok:1};
   }
   if(act==='resetPin'){
     const usr=findUser(m.login);if(!usr)return{ok:0,err:'нет пользователя'};
-    usr.pinHash=hashPin(String(m.pin||'0000'));await saveUsers();
+    const np=safeStr(m.pin,64);if(np.length<6)return{ok:0,err:'PIN не короче 6 символов'};
+    usr.pinHash=hashPin(np);await saveUsers();invalidateTokens(m.login);
     await audit('pin-reset','сброшен PIN '+m.login,{by:au.login});return{ok:1};
   }
   if(act==='sigs')return{ok:1,sigs:SIGS.sigs.slice(0,600)};
   if(act==='signal'){
     const sig={sid:'sig'+now().toString(36)+Math.random().toString(36).slice(2,6),
-      ts:now(),sev:m.sev==='crit'?'crit':'warn',text:String(m.text||'').slice(0,300),by:au.login||'admin'};
+      ts:now(),sev:m.sev==='crit'?'crit':'warn',text:safeStr(m.text,300),by:au.login||'admin'};
     SIGS.sigs.unshift(sig);if(SIGS.sigs.length>600)SIGS.sigs.length=600;
     await persistSigs();broadcast({type:'signal',...sig});
     await audit('signal',sig.sev+': '+sig.text,{by:au.login,sid:sig.sid});
@@ -1052,7 +1305,7 @@ refresh();setInterval(refresh,5000);
 }
 
 /* ---------- WebSocket ---------- */
-const WSS=new WebSocketServer({server});
+const WSS=new WebSocketServer({server,maxPayload:WS_MAX});   /* R-01: лимит кадра WS */
 const CLIENTS=new Set();
 function broadcast(m,except){
   const s=JSON.stringify(m);
@@ -1081,6 +1334,7 @@ function broadcastPerms(u){
 const send=(c,m)=>{try{if(c.readyState===1)c.send(JSON.stringify(m))}catch(e){}};
 
 WSS.on('connection',(ws,req)=>{
+  if(!originOk(req)){try{ws.close(1008,'origin not allowed')}catch(e){}return}   /* R-16 */
   ws.by='';ws.login='';ws.token='';ws.isReplica=false;
   ws._socket=req.socket;ws._headers=req.headers||{};   /* 3.34: для SSO и IP в аудите */
   ws.since=now();ws.rtt=null;ws._pingTs=0;   /* 3.21: статистика клиента */
@@ -1118,6 +1372,10 @@ async function doPush(AU,o){
     await audit('deny','отклонена публикация (deny: edit)',{login:AU.login});
     return{kind:'err',text:'публикация запрещена вашими правами (deny: edit)'};
   }
+  if(USERS&&o.force&&AU.role!=='admin'&&AU.role!=='hr'){
+    await audit('deny','force-публикация запрещена роли '+AU.role,{login:AU.login});
+    return{kind:'err',text:'force-публикация доступна только admin/hr'};
+  }
   const incoming={counter:0,ts:+o.ts||now(),by:String(o.by||AU.login||'').slice(0,60),org:o.org||'',
     gz:o.gz||null,data:o.gz?null:(o.data||null)};
   if(!incoming.gz&&!incoming.data)return{kind:'err',text:'пустая публикация'};
@@ -1140,6 +1398,13 @@ async function doPush(AU,o){
       }
     }
   }
+  if(USERS&&AU.role!=='admin'&&AU.role!=='hr'){
+    const ns=canonDecode(incoming),os=canonDecode(CANON);
+    if(ns&&os&&JSON.stringify(ns.locks||{})!==JSON.stringify(os.locks||{})){
+      await audit('deny','изменение закрытых периодов (locks) запрещено роли '+AU.role,{login:AU.login});
+      return{kind:'err',text:'изменение закрытых периодов доступно только admin/hr'};
+    }
+  }
   const comp=await complianceCheck(incoming,o.force,AU.login);
   if(comp)return comp;
   if(CANON&&!o.force&&(+o.base||0)!==CANON.counter)return{kind:'conflict'};
@@ -1150,6 +1415,7 @@ async function doPush(AU,o){
   CANON=incoming;quotaUse(AU.role);MET.pushes++;
   await persistCanon();
   await audit('push','канон №'+CANON.counter+' от '+CANON.by,{login:AU.login});
+  broadcast({type:'update',canon:CANON});   /* R-08: REST-публикации тоже видны живым клиентам */
   return{kind:'ok',counter:CANON.counter,quotaLeft:quotaLeft(AU.role)};
 }
 async function doOps(AU,cid,ops){
@@ -1180,6 +1446,13 @@ async function doOps(AU,cid,ops){
       }
     }
   }
+  /* R-02: валидация всего батча до применения — призрачные eid, несуществующие даты, мусорные ключи */
+  const verr=[];
+  for(const op of ops){const e=validateOp(st,op);if(e)verr.push(e)}
+  if(verr.length){
+    await audit('ops-invalid','батч отклонён: '+verr.slice(0,3).join('; '),{login:AU.login,cid});
+    return{kind:'err',reason:'батч отклонён: '+verr[0],errors:verr.slice(0,20)};
+  }
   const before=JSON.stringify(st);
   let applied=0;
   try{
@@ -1201,13 +1474,17 @@ async function doOps(AU,cid,ops){
   await persistCanon();
   MET.opsBatches++;MET.opsApplied+=applied;
   await audit('ops','батч '+ops.length+' оп. ('+applied+' применено), канон №'+CANON.counter,{login:AU.login,cid});
+  broadcast({type:'update',canon:CANON});   /* R-08: REST-операции (импорт «1С»/СКУД) рассылаются всем клиентам */
   return{kind:'ok',counter:CANON.counter,quotaLeft:quotaLeft(AU.role),applied,changed:true};
 }
 async function handle(ws,m){
   const t=m.type;
   /* --- реплика --- */
   if(t==='replicaHello'){
-    if(SHARED_SECRET&&m.secret!==SHARED_SECRET){audit('replica-deny','реплика с неверным секретом');return send(ws,{type:'err',text:'secret mismatch'})}
+    if(USERS||SHARED_SECRET){
+      if(!SHARED_SECRET){audit('replica-deny','реплика отклонена: PT_SHARED_SECRET не задан');return send(ws,{type:'err',text:'replica secret not configured'})}
+      if(m.secret!==SHARED_SECRET){audit('replica-deny','реплика с неверным секретом');return send(ws,{type:'err',text:'secret mismatch'})}
+    }
     ws.isReplica=true;ws.by='replica';
     send(ws,{type:'state',canon:CANON});
     return audit('replica','подключена реплика');
@@ -1217,7 +1494,7 @@ async function handle(ws,m){
     if(USERS){
       let s=tokUser(m.token);
       /* 3.34: SSO — токена нет, но реверс-прокси передал доверенный заголовок */
-      if(!s&&SSO_HEADER&&ws._headers&&ws._headers[SSO_HEADER]){
+      if(!s&&SSO_HEADER&&ws._headers&&ws._headers[SSO_HEADER]&&ssoTrusted({headers:ws._headers,socket:ws._socket})){
         const usr=await ssoUser(ws._headers[SSO_HEADER],SSO_NAME_HEADER?ws._headers[SSO_NAME_HEADER]:'');
         if(usr){
           const tk=issueToken(usr);ws.token=tk;
@@ -1244,11 +1521,15 @@ async function handle(ws,m){
   }
   if(t==='login'){
     if(!USERS)return send(ws,{type:'err',text:'аутентификация выключена'});
-    const usr=findUser(String(m.login||''));
-    if(!usr||usr.blocked||usr.pinHash!==String(m.pinHash||'')){
-      await audit('auth-fail','неверный вход: '+String(m.login||'').slice(0,40),{ip:ws._socket&&ws._socket.remoteAddress});
+    const lk='ws:'+safeStr(m.login,60)+':'+(ws._socket&&ws._socket.remoteAddress||'');
+    const lock=loginLocked(lk);if(lock)return send(ws,{type:'authfail',text:'Слишком много попыток входа, повторите через '+lock+' с'});
+    const usr=findUser(safeStr(m.login,60));
+    if(!usr||usr.blocked||usr.pinHash!==safeStr(m.pinHash,200)){
+      noteLoginFail(lk);
+      await audit('auth-fail','неверный вход: '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
       return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
     }
+    noteLoginOk(lk);
     const token=issueToken(usr);ws.token=token;ws.login=usr.login;
     await audit('auth-ok','вход: '+usr.login+' ('+usr.role+')');
     send(ws,{type:'auth',token,login:usr.login,role:usr.role||'viewer',emp:usr.emp||null,
@@ -1265,7 +1546,6 @@ async function handle(ws,m){
     if(r.kind==='err')return send(ws,{type:'err',text:r.text});
     if(r.kind==='conflict')return send(ws,{type:'conflict',canon:CANON});
     send(ws,{type:'ack',counter:r.counter,quotaLeft:r.quotaLeft});
-    broadcast({type:'update',canon:CANON},ws);
     return;
   }
   /* --- операционный протокол --- */
@@ -1273,7 +1553,6 @@ async function handle(ws,m){
     const r=await doOps(AU,m.cid,m.ops);
     if(r.kind==='err')return send(ws,{type:'opsErr',cid:m.cid,reason:r.reason});
     send(ws,{type:'opsAck',cid:m.cid,counter:r.counter,quotaLeft:r.quotaLeft});
-    if(r.changed)broadcast({type:'update',canon:CANON},ws);
     return;
   }
   /* --- чат --- */
@@ -1283,7 +1562,7 @@ async function handle(ws,m){
       return send(ws,{type:'err',text:'мессенджер запрещён вашими правами (deny: chat)'});
     }
     const msg={id:'m'+now().toString(36)+Math.random().toString(36).slice(2,6),
-      login:AU.login||String(m.by||'').slice(0,40)||'?',text:String(m.text||'').slice(0,2000),
+      login:AU.login||safeStr(m.by,40)||'?',text:safeStr(m.text,2000),
       channel:String(m.channel||'general').slice(0,40),ts:now()};
     if(m.replyTo)msg.replyTo=m.replyTo;
     CHAT.msgs.push(msg);if(CHAT.msgs.length>CHAT_MAX)CHAT.msgs=CHAT.msgs.slice(-CHAT_MAX);
@@ -1302,15 +1581,18 @@ async function handle(ws,m){
     }
     const st=canonDecode(CANON);
     if(!st)return send(ws,{type:'err',text:'нет канона'});
+    const yr=+m.year;
+    if(!Number.isInteger(yr)||yr<2000||yr>2100)return send(ws,{type:'err',text:'недопустимый год ознакомления'});
     const eid=AU.emp||('login:'+(AU.login||ws.by));
-    st.acks=st.acks||{};st.acks[m.year]=st.acks[m.year]||{};
-    const entry={ts:now(),by:AU.login||ws.by,digest:String(m.digest||'').slice(0,128)};
-    st.acks[m.year][eid]=entry;
+    if(BAD_KEYS.has(String(eid)))return send(ws,{type:'err',text:'недопустимый идентификатор'});
+    st.acks=st.acks||{};st.acks[yr]=st.acks[yr]||{};
+    const entry={ts:now(),by:AU.login||ws.by,digest:safeStr(m.digest,128)};
+    st.acks[yr][eid]=entry;
     CANON={counter:(CANON?CANON.counter:0)+1,ts:now(),by:CANON?CANON.by:entry.by,org:CANON?CANON.org:'',gz:gzEnc(st)};
     await persistCanon();
-    await audit('ackSign','ознакомление '+m.year+' · '+eid,{login:AU.login});
+    await audit('ackSign','ознакомление '+yr+' · '+eid,{login:AU.login});
     send(ws,{type:'ackOk'});
-    broadcast({type:'ackUpdate',year:m.year,eid,entry});
+    broadcast({type:'ackUpdate',year:yr,eid,entry});
     return;
   }
   /* --- сигналы: квитирование и запрос архива --- */
@@ -1356,12 +1638,34 @@ function selfReqOk(op,AU,st){
   }
   return false;
 }
+/* R-02: запрет ключей прототипа и валидация операций до применения */
+const BAD_KEYS=new Set(['__proto__','constructor','prototype']);
+const validEid=eid=>typeof eid==='string'&&eid.length>0&&eid.length<=64&&!BAD_KEYS.has(eid);
+function validateOp(st,op){
+  if(!op||typeof op!=='object')return 'операция не является объектом';
+  if(op.k==='plan'||op.k==='fact'){
+    if(!validEid(op.eid))return 'недопустимый eid «'+safeStr(op.eid,40)+'»';
+    const y=+op.y,m=+op.m,d=+op.d;
+    if(!Number.isInteger(y)||y<2000||y>2100)return 'недопустимый год '+safeStr(op.y,10);
+    if(!Number.isInteger(m)||m<1||m>12)return 'недопустимый месяц '+safeStr(op.m,10);
+    const dim=new Date(y,m,0).getDate();
+    if(!Number.isInteger(d)||d<1||d>dim)return 'недопустимый день '+safeStr(op.d,10)+' для '+y+'-'+String(m).padStart(2,'0');
+    if(!(st.employees||[]).some(e=>e.id===op.eid))return 'сотрудник «'+op.eid+'» отсутствует в штатке';
+    if(op.code!=null&&op.code!==''&&safeStr(op.code,200).length>12)return 'код длиннее 12 символов';
+  }else if(op.k==='req'){
+    if(!['vac','vacDel','swap','swapDel'].includes(op.sub))return 'неизвестный подтип заявки '+safeStr(op.sub,20);
+    if((op.sub==='vac'||op.sub==='swap')&&(!op.req||!op.req.id||BAD_KEYS.has(String(op.req.id))))return 'заявка без корректного id';
+  }else return 'неизвестный тип операции '+safeStr(op.k,20);
+  return null;
+}
 /* атомарное применение одной операции к состоянию канона */
 function applyOp(st,op){
   const mk=y=>`${y.y}-${String(y.m).padStart(2,'0')}`;
   if(op.k==='plan'||op.k==='fact'){
+    if(!validEid(op.eid)||BAD_KEYS.has(String(op.d)))return false;
     const store=op.k==='plan'?(st.plan=st.plan||{}):(st.fact=st.fact||{});
     const key=mk(op);
+    if(BAD_KEYS.has(key))return false;
     store[key]=store[key]||{};
     store[key][op.eid]=store[key][op.eid]||{};
     if(op.code==null||op.code==='')delete store[key][op.eid][op.d];
@@ -1424,7 +1728,7 @@ async function makeBackup(who){
   const name=`backup-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-`
     +`${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}-c${CANON.counter}.json`;
   const rec={ts:now(),counter:CANON.counter,by:CANON.by,who:who||'cron',canon:CANON};
-  try{await writeFile(path.join(BACKUP_DIR,name),encWrap(rec))}catch(e){return null}
+  try{await atomicWrite(path.join(BACKUP_DIR,name),encWrap(rec))}catch(e){return null}
   lastBackupTs=now();MET.backups++;
   /* ротация: держим BACKUP_KEEP последних */
   try{
@@ -1456,17 +1760,57 @@ setInterval(()=>{
   let cells=0,duties=0;
   if(st&&st.plan&&st.plan[mk2])for(const eid of Object.keys(st.plan[mk2]))
     for(const dd of Object.keys(st.plan[mk2][eid])){cells++;
-      if(st.reasons){const code=String(st.plan[mk2][eid][dd]).split('|')[0];
+      if(st.reasons){const code=String(st.plan[mk2][eid][dd]).split(/[\/|]/)[0];
         const r=st.reasons.find(x=>x.code===code);if(r&&r.cat==='duty')duties++}}
+  /* 3.57: дефициты покрытия на ближайшие 7 дней по канону сервера */
+  let covTxt=' Покрытие: дефицитов нет.';
+  if(st&&st.departments&&st.reasons&&st.plan){
+    const defs=[];
+    st.departments.filter(dp=>(dp.minDuty||0)>0).forEach(dp=>{
+      const es=(st.employees||[]).filter(e=>!e.fired&&e.deptId===dp.id);
+      let bad=0;
+      for(let i2=0;i2<7;i2++){
+        const dd2=new Date(d.getTime()+i2*864e5);
+        const mk3=`${dd2.getFullYear()}-${String(dd2.getMonth()+1).padStart(2,'0')}`;
+        let plan=0;
+        es.forEach(e=>{
+          const row=st.plan[mk3]&&st.plan[mk3][e.id];
+          const code=row?String(row[dd2.getDate()]||'').split('/')[0]:'';
+          const r=st.reasons.find(x=>x.code===code);
+          if(r&&r.cat==='duty')plan++;
+        });
+        if(plan<dp.minDuty)bad++;
+      }
+      if(bad)defs.push(dp.name+': '+bad+' дн.');
+    });
+    if(defs.length)covTxt=' Дефициты покрытия 7 дней: '+defs.join('; ')+'.';
+  }
   const vacRev=st&&Array.isArray(st.vac)?st.vac.filter(r=>r.status==='review').length:0;
   const unacked=SIGS.sigs.filter(s=>s.ts>now()-7*864e5&&Object.keys(s.acks||{}).length===0).length;
-  const text=`📋 Дайджест ${d.toLocaleDateString('ru-RU')} ${hhmm}: план ${mo}/${y} — ${cells} отметок, дежурств ${duties}; на согласовании отпусков ${vacRev}; неквитированных сигналов ${unacked}; клиентов ${WSS.clients.size}.`;
+  const text=`📋 Дайджест ${d.toLocaleDateString('ru-RU')} ${hhmm}: план ${mo}/${y} — ${cells} отметок, дежурств ${duties}; на согласовании отпусков ${vacRev}; неквитированных сигналов ${unacked}; клиентов ${WSS.clients.size}.${covTxt}`;
   const msg={id:'m'+now().toString(36),login:'Сервер',text,channel:'general',ts:now()};
   CHAT.msgs.push(msg);persistChat();broadcast({type:'chat',msg});
   if(E('PT_DIGEST_OUT'))appendFile(path.resolve(E('PT_DIGEST_OUT')),text+'\n').catch(()=>{});
   if(E('PT_DIGEST_WEBHOOK'))fetch(E('PT_DIGEST_WEBHOOK'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})}).catch(()=>{});
   audit('digest','cron-дайджест отправлен');
 },20000);
+
+/* ---------- R-01/R-03: устойчивость процесса ---------- */
+let SHUTTING_DOWN=false;
+async function gracefulShutdown(sig){
+  if(SHUTTING_DOWN)return;SHUTTING_DOWN=true;
+  console.log('получен '+sig+', контролируемое завершение...');
+  try{server.close()}catch(e){}
+  try{for(const c of WSS.clients)c.close(1001,'server shutdown')}catch(e){}
+  try{await _persistChain}catch(e){}
+  try{if(CANON)await _persistCanonImpl()}catch(e){}
+  process.exit(0);
+}
+process.on('SIGTERM',()=>gracefulShutdown('SIGTERM'));
+process.on('SIGINT',()=>gracefulShutdown('SIGINT'));
+process.on('uncaughtException',e=>{console.error('FATAL uncaughtException:',e);try{audit('fatal','uncaughtException: '+String(e&&e.message||e).slice(0,200))}catch(_){}
+  if(!SHUTTING_DOWN)gracefulShutdown('uncaughtException').then(()=>process.exit(1))});
+process.on('unhandledRejection',e=>{console.error('FATAL unhandledRejection:',e);try{audit('fatal','unhandledRejection: '+String(e&&e.message||e).slice(0,200))}catch(_){}});
 
 /* ---------- старт ---------- */
 server.listen(PORT,HOST,()=>{
@@ -1482,6 +1826,9 @@ server.listen(PORT,HOST,()=>{
   console.log(`   хранилище канона: ${DB?'SQLite ('+DB_FILE+')':'JSON ('+CANON_FILE+')'}${CANON_KEY?' · шифрование at rest: AES-256-GCM':''}`);
   console.log(`   REST API: http://localhost:${PORT}/api/v1 (login, canon, push, ops, tabel, skud, ocr, sigs, signal, users)`);
   console.log(`   обмен 3.35: /api/v1/xchg/map (сопоставление кодов Т-13), /api/v1/xchg/log (журнал выгрузок/импортов), /api/v1/xchg/retry (повтор)`);
+  console.log(`   бригады 3.49: GET/PUT /api/v1/brigades (общий справочник бригад, файл ${path.basename(BRIG_FILE)})`);
+  console.log(`   бюджеты 3.53: GET/PUT /api/v1/budgets (лимита ФОТ, файл ${path.basename(BUDG_FILE)})`);
+  console.log(`   покрытие 3.56: GET /api/v1/coverage?y=&m=&dept=&need=&mode= (скан по канону сервера)`);
   console.log(`   журнал обмена: ${XCHG_FILE} (до ${XCHG_MAX} записей)${XCHG.items.length?' · сейчас '+XCHG.items.length:''}`);
   if(SSO_HEADER)console.log(`   SSO: доверенный заголовок «${SSO_HEADER}» → роль ${SSO_ROLE}${SSO_PROVISION?' (авторегистрация вкл)':' (только существующие учётки)'}`);
   if(REPLICA_OF)console.log(`   режим: РЕПЛИКА от ${REPLICA_OF}`);

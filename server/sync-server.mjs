@@ -119,6 +119,8 @@ async function atomicWrite(f,data){
 }
 const save=async(f,obj)=>{await atomicWrite(f,JSON.stringify(obj))};
 const log=(...a)=>console.log(...a);
+/* R-09/SRV-19: защита CSV от формульной инъекции (=,+,-,@ в начале ячейки) */
+const csvSafe=v=>{const s=String(v==null?'':v);return /^[=+\-@\t\r]/.test(s)?"'"+s:s};
 /* R-01: безопасное приведение пользовательского ввода к строке (объекты не роняют String()) */
 const safeStr=(v,n=200)=>{if(typeof v==='string')return v.slice(0,n);if(v==null)return '';if(typeof v==='number'||typeof v==='boolean')return String(v).slice(0,n);return ''};
 /* R-01: лимиты тела запросов */
@@ -483,6 +485,8 @@ function findAppFile(){
   }catch(e){return null}
 }
 const APP_FILE=findAppFile();
+/* SRV-27: кэш HTML-буфера (не перечитывать 14 MB на каждый запрос) */
+let _appCache=null,_appMtime=0,_appSize=0;
 
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
   '.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json',
@@ -500,9 +504,12 @@ const server=http.createServer(async(req,res)=>{
     if(p.startsWith('/api/v1/')){return await apiHttp(req,res,u,p)}   /* 3.30: REST API · R-01: await для перехвата отказов */
     if(p==='/'||p==='/index.html'){
       if(!APP_FILE||!existsSync(APP_FILE)){res.writeHead(404,{'Content-Type':'text/plain; charset=utf-8'});return res.end('PT_FILE не задан и HTML приложения не найден рядом с сервером')}
-      const buf=await readFile(APP_FILE);
-      res.writeHead(200,{'Content-Type':MIME['.html'],'Cache-Control':'no-store'});
-      return res.end(buf);
+      const st=await stat(APP_FILE);
+      const etag='W/"'+st.size+'-'+Math.round(st.mtimeMs)+'"';
+      if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':'no-cache'});return res.end()}
+      if(!_appCache||_appMtime!==st.mtimeMs||_appSize!==st.size){_appCache=await readFile(APP_FILE);_appMtime=st.mtimeMs;_appSize=st.size}
+      res.writeHead(200,{'Content-Type':MIME['.html'],'Cache-Control':'no-cache','ETag':etag});
+      return res.end(_appCache);
     }
     if(p==='/health'){
       res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -791,7 +798,7 @@ async function apiHttp(req,res,u,p){
       {rows:rows.length,period:mk,mapped,warnings:warnings.length},null,AU.login,{period:mk});
     if((u.searchParams.get('fmt')||'json')==='csv'){
       const csv=['Табельный;ФИО;Дата;ДеньНед;План;Факт',
-        ...rows.map(r=>[r.tab,r.name,r.date,r.dow,r.plan,r.fact].map(x=>'"'+String(x).replace(/"/g,'""')+'"').join(';'))].join('\r\n');
+        ...rows.map(r=>[r.tab,r.name,r.date,r.dow,r.plan,r.fact].map(x=>'"'+csvSafe(x).replace(/"/g,'""')+'"').join(';'))].join('\r\n');
       res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Cache-Control':'no-store',
         'Content-Disposition':'attachment; filename="tabel-'+mk+'.csv"'});
       return res.end('\ufeff'+csv);
@@ -1081,7 +1088,7 @@ async function adminApi(m,au){
   if(act==='auditCsv'){   /* 3.21: выгрузка журнала сервера в CSV */
     let lines=[];
     try{lines=(await readFile(AUDIT_FILE,'utf8')).trim().split('\n')}catch(e){}
-    const esc=v=>{v=String(v==null?'':v);return /[";\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+    const esc=v=>{v=csvSafe(v);return /[";\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
     const csv='ts;iso;ev;detail;login\n'+lines.map(l=>{try{const o=JSON.parse(l);
       return [o.ts,new Date(o.ts||0).toISOString(),o.ev,o.detail,o.login||''].map(esc).join(';')}catch(e){return ''}}).filter(Boolean).join('\n');
     return{ok:1,csv};

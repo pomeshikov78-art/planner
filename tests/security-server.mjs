@@ -150,6 +150,18 @@ for (const p of ['/ocr/..%2f..%2fpackage.json', '/ocr/%2e%2e/%2e%2e/package.json
   const rr = await fetch(BASE + p); ok(rr.status === 404, 'traversal ' + p + ' → 404');
 }
 
+section('R-09/SRV-19: CSV-формульная инъекция экранирована');
+await req('POST', '/api/v1/push', { state: { ...mkState(), employees: [{ id: 'e0', name: '=CMD()', deptId: 'd0', tab: '100' }], plan: { '2026-12': { e0: { 1: 'Я' } } } }, force: true, by: 'admin' }, AH);
+const csvR = await fetch(BASE + '/api/v1/tabel?y=2026&m=12&fmt=csv', { headers: AH });
+const csvTxt = await csvR.text();
+ok(csvTxt.includes("'=CMD()"), 'CSV-ячейка с = префиксована апострофом (формула не исполнится)');
+
+section('SRV-27: кэш HTML и ETag/304');
+const h1 = await fetch(BASE + '/'); const et = h1.headers.get('etag');
+ok(h1.status === 200 && !!et, 'GET / отдаёт ETag');
+const h2 = await fetch(BASE + '/', { headers: { 'If-None-Match': et } });
+ok(h2.status === 304, 'повторный GET / с If-None-Match → 304');
+
 srv.kill('SIGTERM'); await sleep(400);
 
 /* отдельный экземпляр: metrics-токен + SSO с секретом */
