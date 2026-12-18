@@ -35,6 +35,13 @@ ok(W.icsEscapeText('a\\b') === 'a\\\\b', 'обратный слэш экрани
 ok(W.icsEscapeText('a\nb') === 'a\\nb', 'перевод строки экранирован');
 ok(W.icsEscapeText('Иванов, И.И.; тест') === 'Иванов\\, И.И.\\; тест', 'ФИО с запятой/точкой с запятой');
 
+section('R-09/SRV-19: CSV-формульная инъекция (клиентский downloadCsv)');
+ok(typeof W.csvSafe === 'function', 'csvSafe экспортирован');
+ok(W.csvSafe('=CMD()') === "'=CMD()", 'ячейка с = префиксована апострофом');
+ok(W.csvSafe('+1+1') === "'+1+1" && W.csvSafe('-2+3') === "'-2+3" && W.csvSafe('@SUM(A1)') === "'@SUM(A1)", '+,-,@ префиксованы');
+ok(W.csvSafe('Я') === 'Я' && W.csvSafe('123') === '123' && W.csvSafe('') === '', 'обычные значения не изменяются');
+ok(readFileSync(file, 'utf8').includes("r.map(c=>'\"'+csvSafe(c).replace(/\"/g,'\"\"')+'\"')"), 'downloadCsv применяет csvSafe к ячейкам');
+
 section('R-09: экранирование предупреждений (XSS через ФИО)');
 const cur = APP.cur, eid = APP.state.employees[0].id;
 const payload = '<img src=x onerror=window.__xss366=1>';

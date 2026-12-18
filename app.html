@@ -2223,6 +2223,8 @@ const $$=(s,r)=>{const root=r||((typeof document!=='undefined'&&document)?docume
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 /* R-10/CLI-05: экранирование TEXT по RFC 5545 (обратный слэш, ; , и перевод строки) */
 function icsEscapeText(s){return String(s??'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n')}
+/* R-09/SRV-19: защита CSV от формульной инъекции (=,+,-,@ в начале ячейки) */
+function csvSafe(s){const v=String(s??'');return /^[=+\-@\t\r]/.test(v)?"'"+v:v}
 const pad2=n=>String(n).padStart(2,'0');
 const k=(y,m,d)=>`${y}-${pad2(m)}-${pad2(d)}`;
 const mkOf=(y,m)=>`${y}-${pad2(m)}`;
@@ -3609,7 +3611,7 @@ function showHelp(){
       <div class="lbl" style="margin-top:12px">Новое в версии 3.66 — контур исправлений аудита</div>
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>PIN по http:// в ЛВС работает</b>: детерминированный SHA-256 на чистом JS (R-04) — вход с верным PIN больше не отвергается в не-secure контексте, где <code>crypto.subtle</code> недоступен.</li>
-        <li><b>Экранирование предупреждений/аномалий</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц».</li>
+        <li><b>Экранирование предупреждений/аномалий и CSV</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц»; CSV-выгрузки (<code>downloadCsv</code>) защищены от формульной инъекции (<code>=,+,-,@</code>).</li>
         <li><b>ICS по RFC 5545</b> (R-10): TEXT-поля экспорта экранируются (запятая/точка с запятой/слэш/перенос); серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки.</li>
         <li><b>Библиотеки</b> (R-11): pdf.js с <code>isEvalSupported:false</code> (mitigation CVE-2024-4367); SheetJS CDN → 0.20.2.</li>
       </ul>
@@ -4500,7 +4502,7 @@ function exportPlanCsv(){
   toast('CSV сформирован','ok');
 }
 function downloadCsv(name,rows){
-  const csv='\uFEFF'+rows.map(r=>r.map(c=>'"'+String(c??'').replace(/"/g,'""')+'"').join(';')).join('\r\n');
+  const csv='\uFEFF'+rows.map(r=>r.map(c=>'"'+csvSafe(c).replace(/"/g,'""')+'"').join(';')).join('\r\n');
   download(name,csv,'text/csv;charset=utf-8');
 }
 function download(name,content,mime){
@@ -17268,7 +17270,7 @@ async function boot(){
     folderConnect,folderPublish,folderPull,folderDisconnect,folderConnected,renderFolderSync,
     wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,
     /* 3.66: тестируемые helpers аудита */
-    icsEscapeText,jsSha256Hex,
+    icsEscapeText,jsSha256Hex,csvSafe,
     certValidOn,certOkForCode,certReqNote,printWhatif,exportSqlite,exportSqlDump,
     printVacOrder,summerBalanceProposals,applySummerProposal,openSummerBalance,
     parseCalendarImport,calendarImportDiff,openCalendarImport,buildDigest,openDigestModal,

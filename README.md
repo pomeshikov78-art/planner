@@ -158,7 +158,7 @@ node tests/smoke-362.mjs           # 3.62: подписи приказов и р
 node tests/smoke-363.mjs           # 3.63: ICS round-trip — двусторонняя синхронизация (25)
 node tests/smoke-364.mjs           # 3.64: одобрение обменов бригадиром (25)
 node tests/smoke-365.mjs           # 3.65: панель бригадира в «Моём месяце» (17)
-node tests/smoke-366.mjs           # 3.66: контур исправлений аудита (20, онлайн и офлайн)
+node tests/smoke-366.mjs           # 3.66: контур исправлений аудита (25, онлайн и офлайн)
 node tests/security-server.mjs     # сервер: безопасность/устойчивость (34)
 node tests/resilience-server.mjs   # сервер: хранение/восстановление/graceful (15)
 node tests/e2e-http-auth.mjs       # PIN по http:// в Chromium, не-loopback (6)

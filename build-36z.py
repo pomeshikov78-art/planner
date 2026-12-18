@@ -49,7 +49,9 @@ async function sha256Hex(str){
 
 ICS_ESC = r"""const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 /* R-10/CLI-05: экранирование TEXT по RFC 5545 (обратный слэш, ; , и перевод строки) */
-function icsEscapeText(s){return String(s??'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n')}"""
+function icsEscapeText(s){return String(s??'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n')}
+/* R-09/SRV-19: защита CSV от формульной инъекции (=,+,-,@ в начале ячейки) */
+function csvSafe(s){const v=String(s??'');return /^[=+\-@\t\r]/.test(v)?"'"+v:v}"""
 
 WS_APPLY = r"""async function wsApplyRemote(canon){
   try{
@@ -95,6 +97,9 @@ def V366(c):
           """      <td>${a.d?a.d+' '+MGEN[m-1]:'месяц'}</td><td>${esc(a.text)}</td>""", 'xss anomalies table')
     c.rep("""        ${M.myAnoms.length?M.myAnoms.slice(0,6).map(a=>`<div class="status ${a.sev==='crit'?'err':''}" style="margin:4px 0;padding:6px 9px">${a.text}</div>`).join(''):'<div class="hint">Замечаний нет.</div>'}""",
           """        ${M.myAnoms.length?M.myAnoms.slice(0,6).map(a=>`<div class="status ${a.sev==='crit'?'err':''}" style="margin:4px 0;padding:6px 9px">${esc(a.text)}</div>`).join(''):'<div class="hint">Замечаний нет.</div>'}""", 'xss myAnoms')
+    # R-09/SRV-19: клиентский CSV-экспорт (общий помощник downloadCsv, ~30 выгрузок) — анти-формульная инъекция
+    c.rep("""r.map(c=>'"'+String(c??'').replace(/"/g,'""')+'"')""",
+          """r.map(c=>'"'+csvSafe(c).replace(/"/g,'""')+'"')""", 'csv formula-safe downloadCsv')
     # R-10: ICS TEXT-экранирование
     c.rep("""const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));""",
           ICS_ESC, 'icsEscapeText def')
@@ -123,13 +128,13 @@ def V366(c):
                  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js']},""", 'sheetjs cdn')
     # экспорты для тестируемости (R-14)
     c.rep("    wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,",
-          "    wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,\n    /* 3.66: тестируемые helpers аудита */\n    icsEscapeText,jsSha256Hex,", 'exports 366')
+          "    wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,\n    /* 3.66: тестируемые helpers аудита */\n    icsEscapeText,jsSha256Hex,csvSafe,", 'exports 366')
     # справка 3.66
     c.rep("""      <div class="lbl" style="margin-top:12px">Новое в версии 3.65 — панель бригадира</div>""",
           """      <div class="lbl" style="margin-top:12px">Новое в версии 3.66 — контур исправлений аудита</div>
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>PIN по http:// в ЛВС работает</b>: детерминированный SHA-256 на чистом JS (R-04) — вход с верным PIN больше не отвергается в не-secure контексте, где <code>crypto.subtle</code> недоступен.</li>
-        <li><b>Экранирование предупреждений/аномалий</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц».</li>
+        <li><b>Экранирование предупреждений/аномалий и CSV</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц»; CSV-выгрузки (<code>downloadCsv</code>) защищены от формульной инъекции (<code>=,+,-,@</code>).</li>
         <li><b>ICS по RFC 5545</b> (R-10): TEXT-поля экспорта экранируются (запятая/точка с запятой/слэш/перенос); серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки.</li>
         <li><b>Библиотеки</b> (R-11): pdf.js с <code>isEvalSupported:false</code> (mitigation CVE-2024-4367); SheetJS CDN → 0.20.2.</li>
       </ul>
