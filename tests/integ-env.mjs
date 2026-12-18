@@ -14,5 +14,5 @@ set('PT_CHAT_FILE', path.join(DIR, 'plan-tabel-chat.json'));
 set('PT_XCHG_FILE', path.join(DIR, 'plan-tabel-xchg.json'));
 set('PT_MAP_FILE', path.join(DIR, 'plan-tabel-xchg-map.json'));
 set('PT_BRIG_FILE', path.join(DIR, 'plan-tabel-brigades.json'));
-set('PT_BUDG_FILE', path.join(DIR, 'plan-tabel-budgets.json'));
+set('PT_BUDGET_FILE', path.join(DIR, 'plan-tabel-budgets.json'));  /* имя переменной сервера — PT_BUDGET_FILE */
 set('PT_BACKUP_DIR', path.join(DIR, 'backups'));
