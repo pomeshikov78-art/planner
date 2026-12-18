@@ -42,6 +42,20 @@ ok(W.csvSafe('+1+1') === "'+1+1" && W.csvSafe('-2+3') === "'-2+3" && W.csvSafe('
 ok(W.csvSafe('Я') === 'Я' && W.csvSafe('123') === '123' && W.csvSafe('') === '', 'обычные значения не изменяются');
 ok(readFileSync(file, 'utf8').includes("r.map(c=>'\"'+csvSafe(c).replace(/\"/g,'\"\"')+'\"')"), 'downloadCsv применяет csvSafe к ячейкам');
 
+section('R-10/CLI-07: saveNow — сжатая версия и фиксируемые ошибки');
+ok(typeof W.saveNow === 'function', 'saveNow экспортирован');
+const sj = JSON.stringify(APP.state);
+W.window.__ptLastGzJson = sj; W.window.__ptLastGz = 'GZ_SENTINEL';
+W.saveNow();
+ok(W.localStorage.getItem('planTabel.v2') === 'GZ_SENTINEL', 'saveNow пишет кэшированную сжатую версию при совпадении состояния');
+ok(readFileSync(file, 'utf8').includes("sessionStorage.setItem('planTabel.saveError'"), 'saveNow фиксирует ошибку сохранения в sessionStorage');
+
+section('R-10/CLI-09: локальные даты (допуски/якорь ротации)');
+const src2 = readFileSync(file, 'utf8');
+ok(src2.includes('const today=dkey(new Date())'), 'дата выдачи допуска — локальная (dkey)');
+ok(src2.includes('id="pwAnchor" value="${dkey(new Date())}"'), 'якорь ротации по умолчанию — локальный (dkey)');
+ok(!src2.includes('id="pwAnchor" value="${new Date().toISOString().slice(0,10)}"'), 'UTC-якорь ротации удалён');
+
 section('R-09: экранирование предупреждений (XSS через ФИО)');
 const cur = APP.cur, eid = APP.state.employees[0].id;
 const payload = '<img src=x onerror=window.__xss366=1>';

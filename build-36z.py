@@ -100,6 +100,36 @@ def V366(c):
     # R-09/SRV-19: клиентский CSV-экспорт (общий помощник downloadCsv, ~30 выгрузок) — анти-формульная инъекция
     c.rep("""r.map(c=>'"'+String(c??'').replace(/"/g,'""')+'"')""",
           """r.map(c=>'"'+csvSafe(c).replace(/"/g,'""')+'"')""", 'csv formula-safe downloadCsv')
+    # R-10/CLI-07: saveNow — сжатая версия если уже вычислена, ошибки не глотаем + флаг для предупреждения
+    c.rep("""function saveNow(){ /* принудительная синхронная запись без сжатия (перед закрытием вкладки — async ждать нельзя) */
+  if(window.__ptSkipUnloadSave)return;   /* пользователь принял данные другой вкладки — не перетираем их */
+  try{lastSave=0;clearTimeout(saveT);savePend=false;
+    localStorage.setItem(KEY,JSON.stringify(state));
+    if(state.settings.autoBackup!==false)writeBackup(true);
+  }catch(e){}
+}""",
+          """function saveNow(){ /* R-10/CLI-07: синхронная запись перед закрытием; сжатая версия если уже вычислена, ошибки не глотаем */
+  if(window.__ptSkipUnloadSave)return;
+  let json;try{json=JSON.stringify(state)}catch(e){return}
+  const payload=(window.__ptLastGzJson===json&&window.__ptLastGz)?window.__ptLastGz:json;
+  try{lastSave=0;clearTimeout(saveT);savePend=false;
+    localStorage.setItem(KEY,payload);
+    if(state.settings.autoBackup!==false)writeBackup(true);
+  }catch(e){
+    console.error('saveNow: не удалось сохранить при закрытии вкладки',e);
+    try{sessionStorage.setItem('planTabel.saveError',String(e&&e.message||e))}catch(_){}
+    try{if(payload!==window.__ptLastGz&&window.__ptLastGz)localStorage.setItem(KEY,window.__ptLastGz)}catch(_){}
+  }
+}""", 'saveNow CLI-07')
+    c.rep("    const payload=(await gzCompress(json))||json;",
+          "    const payload=(await gzCompress(json))||json;\n    window.__ptLastGz=payload;window.__ptLastGzJson=json;   /* R-10/CLI-07: кэш сжатой версии для saveNow */", 'save gz cache')
+    c.rep("  try{perfMark('state:loaded')}catch(e){}   /* 3.46 */",
+          "  try{perfMark('state:loaded')}catch(e){}   /* 3.46 */\n  try{const se=sessionStorage.getItem('planTabel.saveError');if(se){sessionStorage.removeItem('planTabel.saveError');setTimeout(()=>toast('При прошлом закрытии вкладки не удалось сохранить изменения: '+se+'. Проверьте данные и выгрузите резервную копию.','err'),1500)}}catch(e){}   /* R-10/CLI-07: предупреждение при следующем открытии */", 'saveError warn')
+    # R-10/CLI-09: локальная дата вместо UTC-сдвига (допуски и якорь ротации)
+    c.rep("      const today=new Date().toISOString().slice(0,10);",
+          "      const today=dkey(new Date());   /* R-10/CLI-09: локальная дата вместо UTC */", 'cert local date')
+    c.rep('''id="pwAnchor" value="${new Date().toISOString().slice(0,10)}"''',
+          '''id="pwAnchor" value="${dkey(new Date())}"''', 'rot anchor local date')
     # R-10: ICS TEXT-экранирование
     c.rep("""const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));""",
           ICS_ESC, 'icsEscapeText def')
@@ -135,7 +165,7 @@ def V366(c):
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>PIN по http:// в ЛВС работает</b>: детерминированный SHA-256 на чистом JS (R-04) — вход с верным PIN больше не отвергается в не-secure контексте, где <code>crypto.subtle</code> недоступен.</li>
         <li><b>Экранирование предупреждений/аномалий и CSV</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц»; CSV-выгрузки (<code>downloadCsv</code>) защищены от формульной инъекции (<code>=,+,-,@</code>).</li>
-        <li><b>ICS по RFC 5545</b> (R-10): TEXT-поля экспорта экранируются (запятая/точка с запятой/слэш/перенос); серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки.</li>
+        <li><b>ICS по RFC 5545 и надёжность сохранения</b> (R-10): TEXT-поля экспорта экранируются; серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки; <code>saveNow</code> пишет сжатую версию и предупреждает об ошибке сохранения при следующем открытии; даты допусков и якоря ротации — локальные (без UTC-сдвига).</li>
         <li><b>Библиотеки</b> (R-11): pdf.js с <code>isEvalSupported:false</code> (mitigation CVE-2024-4367); SheetJS CDN → 0.20.2.</li>
       </ul>
       <div class="lbl" style="margin-top:12px">Новое в версии 3.65 — панель бригадира</div>""", 'help 366')

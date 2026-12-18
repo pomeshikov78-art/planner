@@ -2976,6 +2976,7 @@ function save(force){
   const d=$('saveDot');if(d){d.classList.add('on');clearTimeout(saveT);saveT=setTimeout(()=>{const x=$('saveDot');if(x)x.classList.remove('on')},850)}
   saveChain=saveChain.then(async()=>{
     const payload=(await gzCompress(json))||json;
+    window.__ptLastGz=payload;window.__ptLastGzJson=json;   /* R-10/CLI-07: кэш сжатой версии для saveNow */
     try{localStorage.setItem(KEY,payload);if(PT_DIR_HANDLE)folderPublish(false);
       /* 3.18: операционный протокол — точечные операции вместо автопубликации; полная публикация
          остаётся страховкой (45 с). Наблюдатель больше не получает отказ публикации при каждом сохранении */
@@ -2993,12 +2994,18 @@ function save(force){
   }).catch(()=>{});
   if(state.settings.autoBackup!==false)(force?writeBackup(true):scheduleBackup());
 }
-function saveNow(){ /* принудительная синхронная запись без сжатия (перед закрытием вкладки — async ждать нельзя) */
-  if(window.__ptSkipUnloadSave)return;   /* пользователь принял данные другой вкладки — не перетираем их */
+function saveNow(){ /* R-10/CLI-07: синхронная запись перед закрытием; сжатая версия если уже вычислена, ошибки не глотаем */
+  if(window.__ptSkipUnloadSave)return;
+  let json;try{json=JSON.stringify(state)}catch(e){return}
+  const payload=(window.__ptLastGzJson===json&&window.__ptLastGz)?window.__ptLastGz:json;
   try{lastSave=0;clearTimeout(saveT);savePend=false;
-    localStorage.setItem(KEY,JSON.stringify(state));
+    localStorage.setItem(KEY,payload);
     if(state.settings.autoBackup!==false)writeBackup(true);
-  }catch(e){}
+  }catch(e){
+    console.error('saveNow: не удалось сохранить при закрытии вкладки',e);
+    try{sessionStorage.setItem('planTabel.saveError',String(e&&e.message||e))}catch(_){}
+    try{if(payload!==window.__ptLastGz&&window.__ptLastGz)localStorage.setItem(KEY,window.__ptLastGz)}catch(_){}
+  }
 }
 function scheduleBackup(){clearTimeout(backupT);backupT=setTimeout(()=>writeBackup(false),4000)}
 function writeBackup(force){
@@ -3612,7 +3619,7 @@ function showHelp(){
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>PIN по http:// в ЛВС работает</b>: детерминированный SHA-256 на чистом JS (R-04) — вход с верным PIN больше не отвергается в не-secure контексте, где <code>crypto.subtle</code> недоступен.</li>
         <li><b>Экранирование предупреждений/аномалий и CSV</b> (R-09): ФИО, коды и тексты замечаний больше не внедряют HTML в дашборд/таблицы/«Мой месяц»; CSV-выгрузки (<code>downloadCsv</code>) защищены от формульной инъекции (<code>=,+,-,@</code>).</li>
-        <li><b>ICS по RFC 5545</b> (R-10): TEXT-поля экспорта экранируются (запятая/точка с запятой/слэш/перенос); серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки.</li>
+        <li><b>ICS по RFC 5545 и надёжность сохранения</b> (R-10): TEXT-поля экспорта экранируются; серверные обновления при <code>wsAuto</code> применяются тихо, без модалки и смены вкладки; <code>saveNow</code> пишет сжатую версию и предупреждает об ошибке сохранения при следующем открытии; даты допусков и якоря ротации — локальные (без UTC-сдвига).</li>
         <li><b>Библиотеки</b> (R-11): pdf.js с <code>isEvalSupported:false</code> (mitigation CVE-2024-4367); SheetJS CDN → 0.20.2.</li>
       </ul>
       <div class="lbl" style="margin-top:12px">Новое в версии 3.65 — панель бригадира</div>
@@ -9402,7 +9409,7 @@ function certEditor(eid){
     buttons:`<button class="btn ghost" data-c2>Закрыть</button><button class="btn" id="ctAdd">Добавить допуск</button>`,
     onMount(b){
       b.querySelector('[data-c2]').onclick=closeModal;
-      const today=new Date().toISOString().slice(0,10);
+      const today=dkey(new Date());   /* R-10/CLI-09: локальная дата вместо UTC */
       b.querySelector('#ctIssued').value=today;
       const recalc=()=>{
         const t=certType(b.querySelector('#ctType').value);
@@ -10270,7 +10277,7 @@ function patternWizard(){
       </div>
       <div class="frow">
         <div class="field"><label>Период заполнения</label><select class="inp" id="pwMk">${(()=>{const o=[];for(let i=-1;i<=6;i++){const d=new Date(cur.y,cur.m-1+i,1);o.push(`<option value="${mkOf(d.getFullYear(),d.getMonth()+1)}"${i===0?' selected':''}>${MUP[d.getMonth()]} ${d.getFullYear()}</option>`)}return o.join('')})()}</select></div>
-        <div class="field"><label>Дата-якорь ротации</label><input type="date" class="inp" id="pwAnchor" value="${new Date().toISOString().slice(0,10)}"></div>
+        <div class="field"><label>Дата-якорь ротации</label><input type="date" class="inp" id="pwAnchor" value="${dkey(new Date())}"></div>
         <div class="field"><label>Месяцев вперёд</label><input type="number" class="inp" id="pwMonths" min="1" max="12" value="1"></div>
       </div>
       <div class="frow">
@@ -17175,6 +17182,7 @@ async function boot(){
   initErrorHandlers();   /* как можно раньше — ловим и ошибки самой загрузки */
   state=(await loadState())||seedState();
   try{perfMark('state:loaded')}catch(e){}   /* 3.46 */
+  try{const se=sessionStorage.getItem('planTabel.saveError');if(se){sessionStorage.removeItem('planTabel.saveError');setTimeout(()=>toast('При прошлом закрытии вкладки не удалось сохранить изменения: '+se+'. Проверьте данные и выгрузите резервную копию.','err'),1500)}}catch(e){}   /* R-10/CLI-07: предупреждение при следующем открытии */
   if(!state.rules||!state.rules.length)state.rules=clone(DEFAULT_RULES);
   if(!state.patterns||!state.patterns.length)state.patterns=clone(DEFAULT_PATTERNS);
   state.aliases=state.aliases||{};state.log=state.log||[];state.snapshots=state.snapshots||[];state.uploads=state.uploads||[];

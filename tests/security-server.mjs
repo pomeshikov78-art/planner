@@ -172,7 +172,7 @@ writeFileSync(uf2, JSON.stringify({ users: [{ login: 'admin', pinHash: hashPin('
 const env2 = { ...process.env, PT_PORT: String(PORT2), PT_HOST: '127.0.0.1', PT_USERS_FILE: uf2,
   PT_CANON: path.join(dir2, 'canon.json'), PT_HIST_DIR: path.join(dir2, 'hist'), PT_AUDIT: path.join(dir2, 'a.jsonl'),
   PT_SIG_FILE: path.join(dir2, 's.json'), PT_CHAT_FILE: path.join(dir2, 'c.json'), PT_XCHG_FILE: path.join(dir2, 'x.json'),
-  PT_MAP_FILE: path.join(dir2, 'm.json'), PT_BRIG_FILE: path.join(dir2, 'b.json'), PT_BUDG_FILE: path.join(dir2, 'bu.json'),
+  PT_MAP_FILE: path.join(dir2, 'm.json'), PT_BRIG_FILE: path.join(dir2, 'b.json'), PT_BUDGET_FILE: path.join(dir2, 'bu.json'),
   PT_BACKUP_DIR: path.join(dir2, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.65.html'),
   PT_METRICS_TOKEN: 'mtok', PT_SSO_HEADER: 'x-forwarded-user', PT_SSO_SECRET: 'sso-secret' };
 const srv2 = spawn(process.execPath, ['server/sync-server.mjs'], { env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -188,6 +188,34 @@ ok(ssoYes.status === 200, 'SSO с верным секретом (новый view
 const ssoAdmin = await fetch(`http://127.0.0.1:${PORT2}/api/v1/canon`, { headers: { 'X-Forwarded-User': 'admin', 'x-pt-sso-secret': 'sso-secret' } });
 ok(ssoAdmin.status === 401, 'SSO не выдаёт себя за существующего admin без PT_SSO_ALLOW_ADMIN');
 srv2.kill('SIGTERM'); await sleep(300);
+
+/* отдельный экземпляр: at-rest шифрование журнала обмена (SRV-23) */
+section('R-06/SRV-23: журнал обмена шифруется at-rest (PT_CANON_KEY)');
+const PORT3 = 18832; const dir3 = mkdtempSync(path.join(tmpdir(), 'wfm-sec3-'));
+const uf3 = path.join(dir3, 'users.json');
+writeFileSync(uf3, JSON.stringify({ users: [{ login: 'admin', pinHash: hashPin('admin123'), role: 'admin', allow: [], deny: [], blocked: false }] }));
+const x3 = path.join(dir3, 'x.json');
+const env3 = { ...process.env, PT_PORT: String(PORT3), PT_HOST: '127.0.0.1', PT_USERS_FILE: uf3,
+  PT_CANON: path.join(dir3, 'canon.json'), PT_HIST_DIR: path.join(dir3, 'hist'), PT_AUDIT: path.join(dir3, 'a.jsonl'),
+  PT_SIG_FILE: path.join(dir3, 's.json'), PT_CHAT_FILE: path.join(dir3, 'c.json'), PT_XCHG_FILE: x3,
+  PT_MAP_FILE: path.join(dir3, 'm.json'), PT_BRIG_FILE: path.join(dir3, 'b.json'), PT_BUDGET_FILE: path.join(dir3, 'bu.json'),
+  PT_BACKUP_DIR: path.join(dir3, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.66.html'), PT_CANON_KEY: 'test-canon-key-123' };
+const srv3 = spawn(process.execPath, ['server/sync-server.mjs'], { env: env3, stdio: ['ignore', 'pipe', 'pipe'] });
+srv3.stdout.on('data', () => {}); srv3.stderr.on('data', () => {});
+let up3 = false; for (let i = 0; i < 80; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT3}/health`)).ok) { up3 = true; break; } } catch (e) {} await sleep(150); }
+ok(up3, 'третий экземпляр (с PT_CANON_KEY) поднялся');
+const B3 = `http://127.0.0.1:${PORT3}`;
+const tok3 = (await (await fetch(B3 + '/api/v1/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'admin', pin: 'admin123' }) })).json()).token;
+const AH3 = { Authorization: 'Bearer ' + tok3, 'Content-Type': 'application/json' };
+await fetch(B3 + '/api/v1/push', { method: 'POST', headers: AH3, body: JSON.stringify({ state: mkState(), force: true, by: 'admin' }) });
+await fetch(B3 + '/api/v1/tabel?y=2026&m=12&fmt=csv', { headers: AH3 });
+await sleep(250);
+const xraw = readFileSync(x3, 'utf8');
+ok(xraw.includes('aes-256-gcm'), 'журнал обмена на диске зашифрован (aes-256-gcm)');
+ok(!xraw.includes('sec-тест'), 'содержимое журнала не в открытом виде');
+const xl = await (await fetch(B3 + '/api/v1/xchg/log', { headers: AH3 })).json();
+ok(xl && (xl.items || []).length >= 1, 'журнал обмена читается расшифрованным через API');
+srv3.kill('SIGTERM'); await sleep(300);
 
 console.log(`\n===== security-server: PASS ${pass} · FAIL ${fail} =====`);
 process.exit(fail ? 1 : 0);
