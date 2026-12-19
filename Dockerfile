@@ -13,7 +13,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server
 # текущая финальная сборка + зеркало (обновлять glob при смене версии)
-COPY План-табель-WFM-3.66.html План-табель-WFM-3.66-offline.html app.html ./
+COPY План-табель-WFM-3.67.html План-табель-WFM-3.67-offline.html app.html ./
 ENV PT_PORT=8787 \
     PT_DATA=/app/data \
     PT_CANON=/app/data/canon.json \

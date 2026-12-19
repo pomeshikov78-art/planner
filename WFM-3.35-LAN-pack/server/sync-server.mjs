@@ -39,7 +39,7 @@
    неудачной операции по сохранённому запросу (с учётом прав и комплаенса закрытых периодов).
    ===================================================================== */
 import http from 'node:http';
-import {createHash,randomBytes,scryptSync} from 'node:crypto';
+import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {createCipheriv,createDecipheriv} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -96,7 +96,7 @@ function originOk(req){
 }
 const DIGEST_TIMES=(E('PT_DIGEST_CRON')||'').split(',').map(s=>s.trim()).filter(Boolean);
 const GZ_PREFIX='GZ1:';
-const VER='3.66';
+const VER='3.67';
 /* 3.22: счётчики для /metrics (Prometheus) */
 const MET={pushes:0,opsBatches:0,opsApplied:0,denies:0,authFail:0,backups:0,sso:0,tabel:0,skud:0,xchg:{},xchgRetry:0};   /* 3.35: +журнал обмена */
 /* 3.23: резервные копии канона по расписанию */
@@ -140,6 +140,21 @@ function readBody(req,max){
 }
 const sha256=s=>createHash('sha256').update(s).digest('hex');
 const hashPin=pin=>'s2$'+sha256('planTabel$'+pin);
+/* ===== R-07 (3.67): salted-KDF s3$ + challenge-response WS-вход =====
+   s3$N$salt$scrypt(s2$-хэш,salt,N,r=8,p=1,32Б); crv=SHA256('wfm-cr$'+s2$) — StoredKey
+   для challenge-response. Клиентский секрет остаётся s2$ (SHA-256 доступен и по http). */
+const SCRYPT_N=+(E('PT_SCRYPT_N')||16384);
+const CR_TTL=+(E('PT_CR_TTL_S')||120)*1000;
+const hashPinS3=h=>{const salt=randomBytes(16).toString('hex');return 's3$'+SCRYPT_N+'$'+salt+'$'+scryptSync(h,salt,32,{N:SCRYPT_N,r:8,p:1}).toString('hex')};
+const crvOf=h=>sha256('wfm-cr$'+h);
+function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;const N=+p[1]||16384;
+  try{const calc=scryptSync(h,p[2],32,{N,r:8,p:1});const ref=Buffer.from(p[3],'hex');return calc.length===ref.length&&timingSafeEqual(calc,ref)}catch(e){return false}}
+function pinVerify(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
+  const st=String((usr&&usr.pinHash)||'');if(st.startsWith('s3$'))return s3Verify(h,st);if(st.startsWith('s2$'))return st===h;return false}
+async function pinMigrate(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
+  if(!String(usr.pinHash||'').startsWith('s3$')||!usr.crv){usr.pinHash=hashPinS3(h);usr.crv=crvOf(h);await saveUsers();
+    await audit('pin-migrate','PIN → s3$+crv: '+usr.login,{login:usr.login})}}
+const isLoopback=ip=>{const a=String(ip||'');return a==='127.0.0.1'||a==='::1'||a==='::ffff:127.0.0.1'};
 const gzEnc=obj=>GZ_PREFIX+gzipSync(Buffer.from(JSON.stringify(obj),'utf8')).toString('base64');
 const gzDec=s=>JSON.parse(gunzipSync(Buffer.from(String(s).slice(GZ_PREFIX.length),'base64')).toString('utf8'));
 function canonDecode(c){
@@ -720,7 +735,7 @@ async function xchgRetry(id,AU){
 async function apiHttp(req,res,u,p){
   const sendJ=(code,obj)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
   const max=p==='/api/v1/ocr'?OCR_BODY_MAX:BODY_MAX;
-  let body='';try{body=await readBody(req,max)}catch(e){return sendJ(e.httpCode===413?413:400,{err:e.httpCode===413?'тело запроса слишком большое (лимит '+Math.round(max/1048576)+' MB)':'ошибка чтения тела запроса'})}
+  let body='';try{body=await readBody(req,max)}catch(e){res.setHeader('Connection','close');return sendJ(e.httpCode===413?413:400,{err:e.httpCode===413?'тело запроса слишком большое (лимит '+Math.round(max/1048576)+' MB)':'ошибка чтения тела запроса'})}
   let m={};try{m=JSON.parse(body||'{}')}catch(e){}
   if(!USERS&&['POST','PUT'].includes(req.method)&&p!=='/api/v1/login'&&!String(req.headers['content-type']||'').includes('application/json'))return sendJ(415,{err:'ожидается Content-Type: application/json'});
   const tok=String(req.headers.authorization||'').replace(/^Bearer /i,'')||u.searchParams.get('token')||'';
@@ -740,10 +755,9 @@ async function apiHttp(req,res,u,p){
     const lk='rest:'+safeStr(m.login,60)+':'+(req.socket.remoteAddress||'');
     const lock=loginLocked(lk);if(lock)return sendJ(429,{err:'слишком много попыток входа, повторите через '+lock+' с'});
     const usr=findUser(safeStr(m.login,60));
-    const h=String((usr&&usr.pinHash)||'');
-    const pinOk=h&&h===hashPin(safeStr(m.pin,64));
+    const pinOk=usr&&pinVerify(usr,safeStr(m.pin,64));
     if(!usr||usr.blocked||!pinOk){noteLoginFail(lk);await audit('auth-fail','REST: неверный вход '+safeStr(m.login,40));return sendJ(401,{err:'Неверная пара логин/PIN'})}
-    noteLoginOk(lk);
+    noteLoginOk(lk);await pinMigrate(usr,safeStr(m.pin,64));   /* R-07: s2$→s3$+crv при успехе */
     const tk=issueToken(usr);
     await audit('auth-ok','REST вход: '+usr.login+' ('+(usr.role||'viewer')+')');
     return sendJ(200,{ok:1,token:tk,role:usr.role||'viewer',emp:usr.emp||null});
@@ -845,7 +859,7 @@ async function apiHttp(req,res,u,p){
   }
   if(p==='/api/v1/users'&&USERS){
     if(!can(AU,'admin'))return sendJ(403,{err:'нужны права администратора'});
-    if(req.method==='GET')return sendJ(200,{ok:1,users:USERS.map(x=>({...x,pinHash:'***'}))});
+    if(req.method==='GET')return sendJ(200,{ok:1,users:USERS.map(x=>({...x,pinHash:'***',crv:x.crv?'***':undefined}))});
     if(req.method==='POST'){const adm=await adminApi({action:'userSave',user:m.user||{}},AU);return sendJ(adm.ok?200:400,adm)}
   }
   /* ===== 3.35: коннектор «1С» — справочник сопоставления кодов Т-13 ↔ причины ===== */
@@ -1036,16 +1050,15 @@ async function adminHttp(req,res,u){
     }
   }
   if(req.method==='POST'&&u.pathname==='/admin/login'){
-    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){return send(413,adminLoginPage('Слишком большой запрос.'),'text/html; charset=utf-8')}
+    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){res.setHeader('Connection','close');return send(413,adminLoginPage('Слишком большой запрос.'),'text/html; charset=utf-8')}
     let login='',pin='';
     if(b.startsWith('{')){let o;try{o=JSON.parse(b||'{}')}catch(e){return send(400,adminLoginPage('Неверный формат запроса.'),'text/html; charset=utf-8')}login=safeStr(o.login,60);pin=safeStr(o.pin,64)}
     else{const q=new URLSearchParams(b);login=safeStr(q.get('login'),60);pin=safeStr(q.get('pin'),64)}
     const lk='adm:'+login+':'+(req.socket.remoteAddress||'');
     const lock=loginLocked(lk);if(lock)return send(429,adminLoginPage('Слишком много попыток входа. Повторите через '+lock+' с.'),'text/html; charset=utf-8');
     const usr=findUser(login);
-    const h=String((usr&&usr.pinHash)||'');
-    const pinOk=h&&h===hashPin(pin);
-    if(usr&&!usr.blocked&&pinOk){noteLoginOk(lk);
+    const pinOk=usr&&pinVerify(usr,pin);
+    if(usr&&!usr.blocked&&pinOk){noteLoginOk(lk);await pinMigrate(usr,pin);   /* R-07 */
       if(!can(usr,'admin')){
         await audit('admin-deny','отказ входа в /admin: нет прав admin',{login:usr.login,ip:req.socket.remoteAddress});
         return send(403,adminLoginPage('Учётка не имеет прав администратора.'),'text/html; charset=utf-8');
@@ -1063,7 +1076,7 @@ async function adminHttp(req,res,u){
     return res.end(adminPage());
   }
   if(u.pathname==='/admin/api'){
-    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){return send(413,JSON.stringify({err:'слишком большой запрос'}))}
+    let b='';try{b=await readBody(req,BODY_MAX)}catch(e){res.setHeader('Connection','close');return send(413,JSON.stringify({err:'слишком большой запрос'}))}
     let m={};try{m=JSON.parse(b||'{}')}catch(e){}
     return send(200,JSON.stringify(await adminApi(m,adminUser||{login:'local',role:'admin'})));
   }
@@ -1094,7 +1107,7 @@ async function adminApi(m,au){
       return [o.ts,new Date(o.ts||0).toISOString(),o.ev,o.detail,o.login||''].map(esc).join(';')}catch(e){return ''}}).filter(Boolean).join('\n');
     return{ok:1,csv};
   }
-  if(act==='users')return{ok:1,users:(USERS||[]).map(u=>({...u,pinHash:u.pinHash?'***':''}))};
+  if(act==='users')return{ok:1,users:(USERS||[]).map(u=>({...u,pinHash:u.pinHash?'***':'',crv:u.crv?'***':undefined}))};
   if(act==='userSave'){
     if(!USERS)return{ok:0,err:'аутентификация выключена (нет PT_USERS_FILE)'};
     const u=m.user||{};if(!u.login)return{ok:0,err:'нет логина'};
@@ -1104,8 +1117,8 @@ async function adminApi(m,au){
     else{
       const np=safeStr(u.pin,64);
       if(np.length<6)return{ok:0,err:'для нового пользователя нужен PIN не короче 6 символов (дефолтный PIN запрещён)'};
-      USERS.push({login:safeStr(u.login,60),pinHash:hashPin(np),role:u.role||'viewer',
-        emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});
+      USERS.push({login:safeStr(u.login,60),pinHash:hashPinS3(hashPin(np)),crv:crvOf(hashPin(np)),role:u.role||'viewer',
+        emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});   /* R-07 */
     }
     await saveUsers();invalidateTokens(safeStr(u.login,60));broadcastPerms(findUser(u.login));
     await audit('user-save','пользователь сохранён: '+u.login,{by:au.login});
@@ -1119,7 +1132,7 @@ async function adminApi(m,au){
   if(act==='resetPin'){
     const usr=findUser(m.login);if(!usr)return{ok:0,err:'нет пользователя'};
     const np=safeStr(m.pin,64);if(np.length<6)return{ok:0,err:'PIN не короче 6 символов'};
-    usr.pinHash=hashPin(np);await saveUsers();invalidateTokens(m.login);
+    usr.pinHash=hashPinS3(hashPin(np));usr.crv=crvOf(hashPin(np));await saveUsers();invalidateTokens(m.login);   /* R-07 */
     await audit('pin-reset','сброшен PIN '+m.login,{by:au.login});return{ok:1};
   }
   if(act==='sigs')return{ok:1,sigs:SIGS.sigs.slice(0,600)};
@@ -1340,6 +1353,8 @@ WSS.on('connection',(ws,req)=>{
   ws._socket=req.socket;ws._headers=req.headers||{};   /* 3.34: для SSO и IP в аудите */
   ws.since=now();ws.rtt=null;ws._pingTs=0;   /* 3.21: статистика клиента */
   CLIENTS.add(ws);
+  /* R-07 (3.67): одноразовый nonce для challenge-response; обновляется после каждой попытки входа */
+  if(USERS){ws._crNonce={v:randomBytes(16).toString('hex'),exp:now()+CR_TTL};send(ws,{type:'authChallenge',nonce:ws._crNonce.v})}
   ws.on('message',async data=>{
     let m;try{m=JSON.parse(data.toString('utf8'))}catch(e){return}
     try{await handle(ws,m)}catch(e){
@@ -1525,14 +1540,38 @@ async function handle(ws,m){
     const lk='ws:'+safeStr(m.login,60)+':'+(ws._socket&&ws._socket.remoteAddress||'');
     const lock=loginLocked(lk);if(lock)return send(ws,{type:'authfail',text:'Слишком много попыток входа, повторите через '+lock+' с'});
     const usr=findUser(safeStr(m.login,60));
-    if(!usr||usr.blocked||usr.pinHash!==safeStr(m.pinHash,200)){
-      noteLoginFail(lk);
-      await audit('auth-fail','неверный вход: '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
-      return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
+    /* R-07: ротация nonce — каждая попытка входа получает свежий challenge */
+    const n=ws._crNonce;
+    ws._crNonce={v:randomBytes(16).toString('hex'),exp:now()+CR_TTL};
+    send(ws,{type:'authChallenge',nonce:ws._crNonce.v});
+    let authMethod='';
+    if(m.cr&&m.resp){
+      if(!n||now()>n.exp){noteLoginFail(lk);return send(ws,{type:'authfail',text:'challenge истёк — повторите вход'})}
+      if(!usr||usr.blocked){noteLoginFail(lk);await audit('auth-fail','CR: неверный вход '+safeStr(m.login,40));return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'})}
+      if(!usr.crv)return send(ws,{type:'authfail',code:'need-legacy',text:'учётка ещё не мигрирована — повторите вход'});
+      const expect=sha256(n.v+':'+usr.crv);const got=safeStr(m.resp,200);
+      if(got.length!==expect.length||!timingSafeEqual(Buffer.from(got),Buffer.from(expect))){
+        noteLoginFail(lk);await audit('auth-fail','CR: неверный ответ '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
+        return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
+      }
+      authMethod='cr';
+    }else{
+      const ph=safeStr(m.pinHash,200);
+      if(usr&&usr.crv&&!isLoopback(ws._socket&&ws._socket.remoteAddress)){
+        noteLoginFail(lk);await audit('auth-fail','legacy-вход отклонён (pass-the-hash, R-07): '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
+        return send(ws,{type:'authfail',text:'Сервер требует challenge-response — обновите клиент до 3.67+'});
+      }
+      if(!usr||usr.blocked||!ph.startsWith('s2$')||!pinVerify(usr,ph)){
+        noteLoginFail(lk);
+        await audit('auth-fail','неверный вход: '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
+        return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
+      }
+      authMethod='legacy';
     }
     noteLoginOk(lk);
+    if(authMethod==='legacy')await pinMigrate(usr,safeStr(m.pinHash,200));   /* R-07: миграция при первом успехе */
     const token=issueToken(usr);ws.token=token;ws.login=usr.login;
-    await audit('auth-ok','вход: '+usr.login+' ('+usr.role+')');
+    await audit('auth-ok','вход: '+usr.login+' ('+usr.role+')',{method:authMethod});
     send(ws,{type:'auth',token,login:usr.login,role:usr.role||'viewer',emp:usr.emp||null,
       mods:usr.modsOff||[],perms:{allow:usr.allow||[],deny:usr.deny||[]}});
     broadcastPresence();

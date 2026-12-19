@@ -28,12 +28,21 @@
 - CI дополнен: doc-refs + build-offline --verify + verify-lan-pack.
 - Верификация: полный контур — все наборы PASS; ux-336 онлайн в повторном прогоне поезда — флейк «Page crashed» (параллельный Chromium), соло-прогон PASS 57.
 
-### Этап 7 — R-11 завершение (офлайн-библиотеки, версия-чек, PoC)
+### Этап 7 — R-11 завершение (офлайн-библиотеки, версия-чек, PoC) — ✅ коммит `99fdf5d`, push выполнен
 - Внедрённый SheetJS в `План-табель-WFM-3.66-offline.html`: **0.18.5 → 0.20.2** (`build-offline.mjs --refresh`, ассет cdn.sheetjs.com, sha256 `0dcbc967984d…` в assets-cache/manifest.json). DEP-02 закрыт для текущего финала; исторические офлайн-сборки заморожены.
 - `tests/lib-versions.mjs` (PASS 20): политика версий (SheetJS ≥ 0.20.2 онлайн+офлайн, pdf.js ≥ 3.11.174, isEvalSupported:false во всех getDocument, зеркало app.html), фактическая версия из кода `make_xlsx_lib`, функциональный round-trip XLSX в vm-изоляции (кириллица/числа).
 - `tests/poc-pdf.mjs` (PASS 8, Chromium): дифференциальный регресс CVE-2024-4367 — фикстура `tests/fixtures/poc-cve-2024-4367.pdf` (генератор LOURC0D3, маркер `window.__wfmPoc=1`, xref пересчитан): контроль isEvalSupported:true исполняет маркер, митигация false — нет; извлечение текста легитимного PDF (`sample-text.pdf`) не сломано.
 - **pdf.js 4.x — оценка с доказательством**: legacy 4.10.38 содержит `import.meta` в бандле (SyntaxError при классическом script), module-scripts не работают по file:// → мажор отложен обоснованно; митигация закрывает CVE полностью (подтверждено PoC).
 - smoke-366 офлайн с новым SheetJS: PASS 33. CI дополнен: lib-versions + poc-pdf.
+
+### Этап 8 — R-07 (защищённый вход: s3$ KDF + challenge-response)
+- **Сервер** (`patch-server-367.py`): at-rest `s3$<N>$<salt>$<scrypt>` (scrypt s2$-хэша, N=PT_SCRYPT_N||16384, r=8, p=1, 32 Б, timingSafeEqual); `make-user`/`userSave`/`resetPin` сразу s3$+crv; автомиграция s2$→s3$+crv при успешном REST/админ/легаси-WS входе (аудит `pin-migrate`). CR: `authChallenge{nonce}` при подключении (TTL PT_CR_TTL_S||120), ротация nonce на каждой попытке → replay отклоняется; `resp=SHA256(nonce+':'+SHA256('wfm-cr$'+s2$))`; нет crv → `need-legacy` без штрафа; легаси при наличии crv — только loopback; `crv` маскируется в REST users и админ-действии `users`; аудит `auth-ok` с `method:'cr'|'legacy'`.
+- **Патч B** (`patch-server-367b.py`): найден регрессом security-server — 413 уходил по сокету с недочитанным телом, undici переиспользовал keep-alive → ECONNRESET (гонка, проявилась после scrypt-таймингов). Фикс `Connection: close` во всех трёх точках 413; security-server 41×3 детерминированно.
+- **Клиент 3.67** (`build-37a.py`, +1877 симв.): приём authChallenge, вход `cr:1+resp` (crypto.subtle либо JS SHA-256 фолбэк R-04 для http-ЛВС), одноразовый легаси-повтор при `need-legacy`, helpers `crStoredKey`/`crResponse` в экспортах, справка 3.67. Офлайн-сборка пересажена `build-offline.mjs` (код приложения побайтово идентичен онлайн), `lib-versions` PASS 15 на паре 3.67.
+- **Тесты:** `tests/auth-kdf.mjs` PASS 25 (make-user s3$, REST ok/401, challenge, CR-вход, ротация nonce, replay, неверный resp, legacy+миграция, need-legacy, loopback-исключение, маска crv, resetPin, brute 429, удалённый legacy отклонён/CR ok, истёкший challenge); `tests/smoke-367.mjs` PASS 20×2 (онлайн+офлайн: helpers против node:crypto, no-subtle фолбэк, живой WS-протокол через UI-оверлей, фаза B need-legacy→автоповтор); `tests/e2e-cr-auth.mjs` PASS 11 (Chromium, http не-loopback, вход через UI, аудит method=cr, негатив).
+- **Отладка офлайн-флейка smoke-367:** WS close 1006 без hello при подключении сразу после тяжёлых синхронных операций над 13,5-МБ DOM — гонка jsdom-бута; устранена settle-паузой 1,5 с перед `wsConnect` (проверено повторными прогонами; бисекция портов/subtle/ожиданий не помогала).
+- Регрессии после смены сервера: security-server 41, resilience 15, e2e-http-auth 6, integ-349/353/355/356/357/359 (56), load-clients 3 — все PASS.
+- Артефакты: `РЕЛИЗ-WFM-3.67.md`, package.json 3.67.0, app.html=зеркало 3.67, Dockerfile COPY 3.67, CI-блок «R-07 (этап 8)» (auth-kdf + smoke-367×2 + e2e-cr-auth), README (версия/артефакты/тесты/раздел безопасности), LAN-пак синхронизирован (`build-lan-pack --sync`) + zip.
 
 ---
 

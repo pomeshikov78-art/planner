@@ -27,7 +27,7 @@ jobs:
       - name: Install Chromium (playwright-core)
         run: npx playwright-core install --with-deps chromium
 
-      - name: Full contour CI (3.36–3.65)
+      - name: Full contour CI (3.36–3.67)
         run: bash tests/ci-all.sh
 
       - name: Server security regression

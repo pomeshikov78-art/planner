@@ -1,6 +1,6 @@
 {
   "name": "wfm",
-  "version": "3.66.0",
+  "version": "3.67.0",
   "main": "index.js",
   "scripts": {
     "test": "bash tests/ci-all.sh",
@@ -15,7 +15,7 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "План-табель служебной деятельности · WFM 3.66 — контур исправлений аудита (PIN по http, XSS, ICS RFC5545, библиотеки) поверх 3.65",
+  "description": "План-табель служебной деятельности · WFM 3.67 — защищённый вход (R-07): солевой scrypt-KDF s3$ с автомиграцией, challenge-response WS-вход с ротацией nonce; поверх контура исправлений аудита 3.66",
   "dependencies": {
     "jsdom": "^29.1.1",
     "jszip": "^3.10.2",

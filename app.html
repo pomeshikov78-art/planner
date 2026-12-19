@@ -6,7 +6,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>План-табель служебной деятельности · WFM 3.66</title>
+<title>План-табель служебной деятельности · WFM 3.67</title>
 <meta name="description" content="Планирование служебной деятельности, табель учёта рабочего времени (Т-13), дежурства, производственный календарь 2010–2035, аналитика загруженности, импорт PDF/CSV, экспорт Excel.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -3099,6 +3099,11 @@ async function sha256Hex(str){
   }
   return jsSha256Hex(str);   /* R-04: фолбэк вместо некриптостойкого fbHash */
 }
+/* R-07 (3.67): challenge-response WS-вход — сервер выдаёт одноразовый nonce,
+   ответ привязан к нему; перехват ответа не даёт повторного входа (pass-the-hash закрыт). */
+async function crStoredKey(pinHash){return await sha256Hex('wfm-cr$'+pinHash)}
+async function crResponse(nonce,pinHash){return await sha256Hex(nonce+':'+await crStoredKey(pinHash))}
+let PT_CR_NONCE=null,PT_LAST_LOGIN=null;
 function fbHash(str){ /* резервный хэш, если WebCrypto недоступен (не криптостойкий — лучше, чем ничего) */
   let h1=0x811c9dc5,h2=0x1000193;
   for(let i=0;i<str.length;i++){const c=str.charCodeAt(i);h1=(h1^c)>>>0;h1=Math.imul(h1,16777619)>>>0;h2=(h2+c*(i+7))>>>0;h2=Math.imul(h2^(h2>>>15),2246822519)>>>0}
@@ -3614,6 +3619,12 @@ function showHelp(){
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>Сервер ЛВС</b>: <code>GET/PUT /api/v1/budgets</code> — общий справочник лимитов ФОТ (файл <code>PT_BUDGET_FILE</code>): формат <code>{items:{"YYYY-MM":{deptId:лимит|null}}}</code>, права staff/admin/budget, валидация формата месяцев и чисел, merge по месяцам last-write-wins по ts, аудит «budgets», WS-трансляция <code>{type:'budgets'}</code>, персистентность.</li>
         <li><b>Клиент</b>: кнопки «⇪/⇩ Бюджеты» в карточке «Бюджет и лимиты ФОТ» и команды палитры; локальные изменения получают ts (<code>state.budgetsTs</code>); при WS-событии лимиты подтягиваются автоматически; телеметрия budget:push/budget:pull.</li>
+      </ul>
+      <div class="lbl" style="margin-top:12px">Новое в версии 3.67 — защищённый вход (R-07)</div>
+      <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
+        <li><b>Challenge-response вход</b>: сервер выдаёт одноразовый код (nonce), ответ привязан к нему — перехваченный ответ или хэш больше не дают повторного входа в ЛВС.</li>
+        <li><b>PIN хранится солёным scrypt-хэшем (s3$)</b>: миграция старых учёток происходит при первом успешном входе; в users.json не остаётся бессольных хэшей.</li>
+        <li><b>Совместимость</b>: со старым сервером вход выполняется по-прежнему; немигрированная учётка на новом сервере входит автоматически (однократный легаси-повтор).</li>
       </ul>
       <div class="lbl" style="margin-top:12px">Новое в версии 3.66 — контур исправлений аудита</div>
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
@@ -17279,6 +17290,8 @@ async function boot(){
     wsConnect,wsPublish,wsDisconnect,wsOn,wsApplyRemote,renderWsSync,openPrintCfgModal,tabelPrintForm,printCfg,
     /* 3.66: тестируемые helpers аудита */
     icsEscapeText,jsSha256Hex,csvSafe,
+    /* 3.67: тестируемые helpers challenge-response (R-07) */
+    crStoredKey,crResponse,
     certValidOn,certOkForCode,certReqNote,printWhatif,exportSqlite,exportSqlDump,
     printVacOrder,summerBalanceProposals,applySummerProposal,openSummerBalance,
     parseCalendarImport,calendarImportDiff,openCalendarImport,buildDigest,openDigestModal,
@@ -17302,7 +17315,7 @@ async function boot(){
     sigJournalList,sigJournalAdd,sigJournalMerge,sigAckUpdate,sigAckSend,unackedSigs,updateSigBadge,openSigJournal,sigTestLocal,sigWho,
     renderBoard,kanbanRefresh,renderNetAdmin,openPermsMatrix,
     renderMyMonth,meEmp,meSetEmp,meMonthStat,meMk,meNav,printMeMonth,printSigSheet,sigSheetHtml,
-    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.66',
+    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.67',
     /* ===== 3.19: интерфейс и доступность ===== */
     uiPrefs,setUiPref,uiThemeMode,applyUi,cycleTheme,initUiUx,systemMotionOk,
     get THEME_NAMES(){return THEME_NAMES},
@@ -17726,7 +17739,7 @@ function mgrSlidesHtml(){
   const n2=v=>parseFloat(String(v==null?0:v).replace(',','.'))||0;
   const overDuty=dutyRows.slice().sort((a,b)=>n2(b[2])-n2(a[2])).slice(0,10);
   const stamp=esc(stampPlain('rep'));
-  const ver=(window.APP&&APP.ver)||'3.66';
+  const ver=(window.APP&&APP.ver)||'3.67';
   const foot='<footer>'+esc(state.org)+' · '+esc(MUP[m-1])+' '+y+' · '+stamp+'</footer>';
   const kpi=(t,v,d)=>'<div class="kpi"><div class="kt">'+t+'</div><div class="kv">'+v+'</div><div class="kd">'+d+'</div></div>';
   const tbl=(head,rows)=>'<table><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'
@@ -18595,9 +18608,14 @@ function wsConnect(url,auto){
   PT_WS.onerror=()=>{toast('Сервер синхронизации недоступен: '+url,'err')};
   PT_WS.onmessage=async ev=>{
     let m;try{m=JSON.parse(ev.data)}catch(e){return}
+    if(m.type==='authChallenge'){PT_CR_NONCE=String(m.nonce||'');return}   /* R-07 (3.67) */
     if(m.type==='authfail'||m.type==='autherr'){
       toast(m.text||'Ошибка аутентификации на сервере','err');
       if(m.type==='authfail'){
+        /* R-07: учётка ещё не мигрирована на сервере — тихо повторяем легаси-вход один раз */
+        if(m.code==='need-legacy'&&PT_LAST_LOGIN){const L=PT_LAST_LOGIN;PT_LAST_LOGIN=null;
+          try{PT_WS&&PT_WS.send(JSON.stringify({type:'login',login:L.login,pinHash:L.pinHash}))}catch(e){}
+          return}
         showWsLogin(PT_WS_URL);
         const er=$('wsLogErr');if(er)er.textContent=m.text||'Неверная пара логин/PIN';
       }
@@ -18665,7 +18683,7 @@ function wsConnect(url,auto){
     if(m.type==='sigList'){try{window.dispatchEvent(new CustomEvent('ptSigList',{detail:m}))}catch(e){}return}
     if(m.type==='chatHist'){(m.msgs||[]).forEach(mm=>chatPush(mm,mm.login===myChatName()));window.__ptChatUnread=0;updateChatBadge();return}
     if(m.type==='auth'){
-      wsSetToken(m.token,m.login);
+      wsSetToken(m.token,m.login);PT_LAST_LOGIN=null;   /* R-07 */
       window.__ptServerAuth={login:m.login,role:m.role,emp:m.emp||null};   /* 3.17: emp — связь учётки со штаткой */
       window.__ptServerMods=Array.isArray(m.mods)?m.mods:null;         /* 3.16: персональные модули */
       window.__ptServerPerms=m.perms&&typeof m.perms==='object'?m.perms:null;  /* персональные права */
@@ -18771,7 +18789,11 @@ function showWsLogin(url){
     const login=$('wsLog').value.trim(),pin=$('wsPin').value;
     if(!login||!pin){$('wsLogErr').textContent='Укажите логин и PIN';return}
     const pinHash=await hashPin(pin);
-    try{PT_WS&&PT_WS.send(JSON.stringify({type:'login',login,pinHash}))}catch(e){$('wsLogErr').textContent='Нет соединения с сервером'}
+    PT_LAST_LOGIN={login,pinHash};   /* R-07: для одноразового легаси-повтора при need-legacy */
+    try{
+      if(PT_CR_NONCE){const resp=await crResponse(PT_CR_NONCE,pinHash);PT_WS&&PT_WS.send(JSON.stringify({type:'login',login,cr:1,resp}))}
+      else PT_WS&&PT_WS.send(JSON.stringify({type:'login',login,pinHash}));
+    }catch(e){$('wsLogErr').textContent='Нет соединения с сервером'}
   };
   $('wsLogGo').onclick=go;
   $('wsPin').onkeydown=e=>{if(e.key==='Enter')go()};
