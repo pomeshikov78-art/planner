@@ -60,7 +60,10 @@ echo "--- R-13 (этап 6): документация и билдеры ---"
 run node tests/doc-refs.mjs
 run node tests/build-offline.mjs --verify
 run node tests/verify-lan-pack.mjs
-echo "CI-ALL: PASS (3.36–3.66: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack)"
+echo "--- R-11 (этап 7): версии библиотек и PoC CVE-2024-4367 ---"
+run node tests/lib-versions.mjs
+run node tests/poc-pdf.mjs
+echo "CI-ALL: PASS (3.36–3.66: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack, lib-versions/poc-pdf)"
 
 # TST-04/R-14: итоговый код по числу отказов (контур не обрывается на первом падении)
 exit $FAILS

@@ -22,10 +22,18 @@
 
 Правило этапа: не ломать действующий контур (полный CI или целевой регресс перед коммитом); каждый закрытый дефект получает регрессионный тест; рабочие артефакты вне git.
 
-### Этап 6 — R-13 завершение (билдеры, документация, LAN-пак)
+### Этап 6 — R-13 завершение (билдеры, документация, LAN-пак) — ✅ коммит `5d51a12`, push выполнен
 - Восстановлены `tests/build-offline.mjs` (модель «онлайн + область ассетов» верифицирована побайтово на 3.66; режимы `--verify`, пересадка `--online/--donor/--out`, обновление библиотек `--refresh`), `tests/fetch-assets.mjs` (пинованные версии + sha256-манифест, assets-cache/ вне git), `tests/build-lan-pack.mjs` (zip из актуального дерева, `--sync` распакованного пака), `tests/verify-lan-pack.mjs` (13 проверок из распакованного архива: сервер идентичен дереву, REST-вход, /api/v1/brigades, /ocr/*), `tests/doc-refs.mjs` (232 ссылки: 152 разрешимых, 78 исторических DOC-01, 2 генерируемых; 0 новых неразрешимых).
 - Docker-контур восстановлен в корне (multi-stage npm ci; `.dockerignore`), `server/plan-tabel.service`/`install-service.sh` — из пака; LAN-пак синхронизирован с сервером 3.66 (этапы 4–5 не были синхронизированы).
 - CI дополнен: doc-refs + build-offline --verify + verify-lan-pack.
+- Верификация: полный контур — все наборы PASS; ux-336 онлайн в повторном прогоне поезда — флейк «Page crashed» (параллельный Chromium), соло-прогон PASS 57.
+
+### Этап 7 — R-11 завершение (офлайн-библиотеки, версия-чек, PoC)
+- Внедрённый SheetJS в `План-табель-WFM-3.66-offline.html`: **0.18.5 → 0.20.2** (`build-offline.mjs --refresh`, ассет cdn.sheetjs.com, sha256 `0dcbc967984d…` в assets-cache/manifest.json). DEP-02 закрыт для текущего финала; исторические офлайн-сборки заморожены.
+- `tests/lib-versions.mjs` (PASS 20): политика версий (SheetJS ≥ 0.20.2 онлайн+офлайн, pdf.js ≥ 3.11.174, isEvalSupported:false во всех getDocument, зеркало app.html), фактическая версия из кода `make_xlsx_lib`, функциональный round-trip XLSX в vm-изоляции (кириллица/числа).
+- `tests/poc-pdf.mjs` (PASS 8, Chromium): дифференциальный регресс CVE-2024-4367 — фикстура `tests/fixtures/poc-cve-2024-4367.pdf` (генератор LOURC0D3, маркер `window.__wfmPoc=1`, xref пересчитан): контроль isEvalSupported:true исполняет маркер, митигация false — нет; извлечение текста легитимного PDF (`sample-text.pdf`) не сломано.
+- **pdf.js 4.x — оценка с доказательством**: legacy 4.10.38 содержит `import.meta` в бандле (SyntaxError при классическом script), module-scripts не работают по file:// → мажор отложен обоснованно; митигация закрывает CVE полностью (подтверждено PoC).
+- smoke-366 офлайн с новым SheetJS: PASS 33. CI дополнен: lib-versions + poc-pdf.
 
 ---
 
