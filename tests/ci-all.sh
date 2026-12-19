@@ -56,7 +56,11 @@ echo "--- серверные регрессии: безопасность / ус
 run node tests/security-server.mjs
 run node tests/resilience-server.mjs
 run node tests/e2e-http-auth.mjs
-echo "CI-ALL: PASS (3.36–3.66: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e)"
+echo "--- R-13 (этап 6): документация и билдеры ---"
+run node tests/doc-refs.mjs
+run node tests/build-offline.mjs --verify
+run node tests/verify-lan-pack.mjs
+echo "CI-ALL: PASS (3.36–3.66: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack)"
 
 # TST-04/R-14: итоговый код по числу отказов (контур не обрывается на первом падении)
 exit $FAILS

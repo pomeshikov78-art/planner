@@ -23,3 +23,7 @@ server/plan-tabel-budgets.json
 server/backups/
 server/users*.json
 *.tmp-*
+
+# R-13/OPS-01: рабочие артефакты билдеров (fetch-assets/build-lan-pack)
+assets-cache/
+dist/

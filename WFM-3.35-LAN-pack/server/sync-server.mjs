@@ -406,10 +406,11 @@ if(!Array.isArray(CHAT.msgs))CHAT={msgs:[]};
 const persistChat=()=>save(CHAT_FILE,{msgs:CHAT.msgs.slice(-CHAT_MAX)}).catch(()=>{});
 
 /* ---------- 3.35: журнал обмена (выгрузки/импорты «1С»/СКУД/OCR) и справочник кодов Т-13 ---------- */
-let XCHG=await j(XCHG_FILE,{items:[]});
+let XCHG=decWrap(await readFile(XCHG_FILE,'utf8').catch(()=>null))||{items:[]};   /* R-06/SRV-23: чтение с расшифровкой (legacy plaintext совместим) */
+if(!XCHG||!Array.isArray(XCHG.items))XCHG={items:[]};
 if(!XCHG||!Array.isArray(XCHG.items))XCHG={items:[]};
 XCHG.items=XCHG.items.slice(0,XCHG_MAX);
-const persistXchg=()=>save(XCHG_FILE,{items:XCHG.items.slice(0,XCHG_MAX)}).catch(()=>{});
+const persistXchg=()=>atomicWrite(XCHG_FILE,encWrap({items:XCHG.items.slice(0,XCHG_MAX)})).catch(()=>{});   /* R-06/SRV-23: at-rest шифрование журнала обмена (ПДн импортов) */
 let XMAP=await j(MAP_FILE,{items:[],ts:0,by:''});
 if(!XMAP||!Array.isArray(XMAP.items))XMAP={items:[],ts:0,by:''};
 const persistXmap=()=>save(MAP_FILE,XMAP).catch(()=>{});
