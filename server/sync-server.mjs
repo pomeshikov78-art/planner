@@ -77,11 +77,19 @@ const SSO_NAME_HEADER=(E('PT_SSO_NAME_HEADER')||'').trim().toLowerCase();
 const SSO_ROLE=E('PT_SSO_ROLE')||'viewer';
 const SSO_PROVISION=E('PT_SSO_PROVISION')!=='0';
 /* R-06: доверие SSO только от проверенного прокси (секрет либо доверенные IP) */
+/* Wave 3 P2 (NEW-07): constant-time сравнение секретов через SHA-256 + timingSafeEqual */
+function safeEq(a,b){
+  const sa=String(a||''),sb=String(b||'');
+  if(!sa||!sb)return false;
+  const ha=createHash('sha256').update(sa).digest();
+  const hb=createHash('sha256').update(sb).digest();
+  return timingSafeEqual(ha,hb);
+}
 const SSO_SECRET=E('PT_SSO_SECRET')||'';
 const SSO_TRUSTED_IPS=(E('PT_SSO_TRUSTED_IPS')||'').split(',').map(s=>s.trim()).filter(Boolean);
 const SSO_ALLOW_ADMIN=E('PT_SSO_ALLOW_ADMIN')==='1';
 function ssoTrusted(req){
-  if(SSO_SECRET)return String((req.headers||{})['x-pt-sso-secret']||'')===SSO_SECRET;
+  if(SSO_SECRET)return safeEq((req.headers||{})['x-pt-sso-secret'],SSO_SECRET);
   if(SSO_TRUSTED_IPS.length){const ip=String((req.socket&&req.socket.remoteAddress)||'').replace(/^::ffff:/,'');return SSO_TRUSTED_IPS.includes(ip)}
   return false;
 }
@@ -111,16 +119,56 @@ const now=()=>Date.now();
 const j=async(f,def)=>{try{return JSON.parse(await readFile(f,'utf8'))}catch(e){return def}};
 const jSync=(f,def)=>{try{return JSON.parse(readFileSync(f,'utf8'))}catch(e){return def}};
 /* R-03: атомарная запись tmp→fsync→rename (исключает «рваные» файлы) */
-async function atomicWrite(f,data){
+async function atomicWrite(f,data,mode){
   const tmp=f+'.tmp-'+process.pid+'-'+randomBytes(4).toString('hex');
-  const fh=await open(tmp,'w');
+  const fh=await open(tmp,'w',mode);
   try{await fh.writeFile(data);await fh.sync();}finally{await fh.close()}
   await rename(tmp,f);
+}
+/* Wave 2 P1 (NEW-05): единый слой at-rest шифрования (PT_CANON_KEY) — совместим с legacy plaintext */
+const CANON_KEY=E('PT_CANON_KEY')||'';
+const CANON_SALT=randomBytes(16).toString('base64');
+const _keyCache=new Map();
+function deriveKey(saltB64){if(_keyCache.has(saltB64))return _keyCache.get(saltB64);
+  const k=scryptSync(CANON_KEY,Buffer.from(saltB64,'base64'),32);_keyCache.set(saltB64,k);return k}
+function encWrap(obj){
+  if(!CANON_KEY)return JSON.stringify(obj);
+  const iv=randomBytes(12);
+  const c=createCipheriv('aes-256-gcm',deriveKey(CANON_SALT),iv);
+  const data=Buffer.concat([c.update(JSON.stringify(obj),'utf8'),c.final()]);
+  return JSON.stringify({enc:'aes-256-gcm',kdf:'scrypt',salt:CANON_SALT,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')});
+}
+function decWrap(txt){
+  if(txt==null)return null;
+  let o;try{o=JSON.parse(txt)}catch(e){return null}
+  if(o&&o.enc==='aes-256-gcm'){
+    if(!CANON_KEY)return null;
+    try{
+      const key=o.kdf==='scrypt'?deriveKey(o.salt):createHash('sha256').update(CANON_KEY).digest();
+      const d=createDecipheriv('aes-256-gcm',key,Buffer.from(o.iv,'base64'));
+      d.setAuthTag(Buffer.from(o.tag,'base64'));
+      return JSON.parse(Buffer.concat([d.update(Buffer.from(o.data,'base64')),d.final()]).toString('utf8'));
+    }catch(e){return null}
+  }
+  return o;
+}
+const loadEnc=async(f,def)=>{const t=await readFile(f,'utf8').catch(()=>null);const o=t?decWrap(t):null;return o==null?def:o};
+const saveEnc=async(f,obj,mode)=>{await atomicWrite(f,encWrap(obj),mode)};
+const BAD_KEYS=new Set(['__proto__','constructor','prototype']);
+function validateStateObj(st){
+  if(!st||typeof st!=='object'||Array.isArray(st))return 'state должен быть JSON-объектом';
+  if(st.employees!==undefined&&!Array.isArray(st.employees))return 'employees должен быть массивом';
+  if(st.departments!==undefined&&!Array.isArray(st.departments))return 'departments должен быть массивом';
+  if(st.reasons!==undefined&&!Array.isArray(st.reasons))return 'reasons должен быть массивом';
+  for(const k of Object.keys(st)){if(BAD_KEYS.has(k))return 'запрещённый ключ: '+k}
+  return null;
 }
 const save=async(f,obj)=>{await atomicWrite(f,JSON.stringify(obj))};
 const log=(...a)=>console.log(...a);
 /* R-09/SRV-19: защита CSV от формульной инъекции (=,+,-,@ в начале ячейки) */
 const csvSafe=v=>{const s=String(v==null?'':v);return /^[=+\-@\t\r]/.test(s)?"'"+s:s};
+/* Wave 3 P2 (NEW-10): единый парсер кода ячейки (учитывает и '/', и '|') */
+const parseCellCode=raw=>String(raw==null?'':raw).split(/[\/|]/)[0];
 /* R-01: безопасное приведение пользовательского ввода к строке (объекты не роняют String()) */
 const safeStr=(v,n=200)=>{if(typeof v==='string')return v.slice(0,n);if(v==null)return '';if(typeof v==='number'||typeof v==='boolean')return String(v).slice(0,n);return ''};
 /* R-01: лимиты тела запросов */
@@ -129,32 +177,54 @@ const OCR_BODY_MAX=+(E('PT_OCR_MAX_MB')||20)*1024*1024;
 const WS_MAX=+(E('PT_WS_MAX_MB')||16)*1024*1024;
 function readBody(req,max){
   return new Promise((resolve,reject)=>{
-    let body='',n=0,done=false;
-    req.on('data',c=>{if(done)return;n+=c.length;
+    const chunks=[];let n=0,done=false;
+    req.on('data',c=>{if(done)return;const b=Buffer.isBuffer(c)?c:Buffer.from(c);n+=b.length;
       if(n>max){done=true;req.pause();const e=new Error('payload too large');e.httpCode=413;reject(e);return}
-      body+=c;});
-    req.on('end',()=>{if(!done){done=true;resolve(body)}});
+      chunks.push(b);});
+    req.on('end',()=>{if(!done){done=true;resolve(Buffer.concat(chunks).toString('utf8'))}});
     req.on('error',e=>{if(!done){done=true;reject(e)}});
     req.on('aborted',()=>{if(!done){done=true;const e=new Error('aborted');e.httpCode=400;reject(e)}});
   });
 }
 const sha256=s=>createHash('sha256').update(s).digest('hex');
 const hashPin=pin=>'s2$'+sha256('planTabel$'+pin);
-/* ===== R-07 (3.67): salted-KDF s3$ + challenge-response WS-вход =====
-   s3$N$salt$scrypt(s2$-хэш,salt,N,r=8,p=1,32Б); crv=SHA256('wfm-cr$'+s2$) — StoredKey
-   для challenge-response. Клиентский секрет остаётся s2$ (SHA-256 доступен и по http). */
+/* ===== Wave 1 P0 (NEW-02 / NEW-03): salted-KDF s3$ без бессольного crv =====
+   Хранится ТОЛЬКО s3$N$salt$scrypt(s2$,salt,N,r=8,p=1,32Б). Бессольный crv удалён,
+   т.к. допускал оффлайн-перебор PIN и pass-the-hash (см. отчёт аудита NEW-02).
+   Для передачи учётных данных по сети обязательно использовать TLS (nginx/caddy). */
 const SCRYPT_N=+(E('PT_SCRYPT_N')||16384);
-const CR_TTL=+(E('PT_CR_TTL_S')||120)*1000;
+const REQUIRE_TLS=E('PT_REQUIRE_TLS')==='1';
+const TRUSTED_PROXY_IPS=new Set((E('PT_TRUSTED_PROXY_IPS')||'').split(',').map(s=>s.trim()).filter(Boolean));
+const normIp=ip=>String(ip||'').replace(/^::ffff:/,'');
+function peerIpOf(reqOrSock){
+  const sock=(reqOrSock&&reqOrSock.socket)?reqOrSock.socket:reqOrSock;
+  const peer=normIp(sock&&sock.remoteAddress);
+  const hdrs=(reqOrSock&&reqOrSock.headers)||(sock&&sock._wfmHeaders)||null;
+  if(hdrs&&TRUSTED_PROXY_IPS.has(peer)&&hdrs['x-forwarded-for']){
+    const first=normIp(String(hdrs['x-forwarded-for']).split(',')[0].trim());
+    if(first)return first;
+  }
+  return peer;
+}
+function isTlsReq(reqOrSock){
+  const sock=(reqOrSock&&reqOrSock.socket)?reqOrSock.socket:reqOrSock;
+  if(sock&&sock.encrypted)return true;
+  const peer=normIp(sock&&sock.remoteAddress);
+  const hdrs=(reqOrSock&&reqOrSock.headers)||null;
+  if(hdrs&&TRUSTED_PROXY_IPS.has(peer)&&String(hdrs['x-forwarded-proto']||'').toLowerCase()==='https')return true;
+  return false;
+}
 const hashPinS3=h=>{const salt=randomBytes(16).toString('hex');return 's3$'+SCRYPT_N+'$'+salt+'$'+scryptSync(h,salt,32,{N:SCRYPT_N,r:8,p:1}).toString('hex')};
-const crvOf=h=>sha256('wfm-cr$'+h);
 function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;const N=+p[1]||16384;
   try{const calc=scryptSync(h,p[2],32,{N,r:8,p:1});const ref=Buffer.from(p[3],'hex');return calc.length===ref.length&&timingSafeEqual(calc,ref)}catch(e){return false}}
 function pinVerify(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
-  const st=String((usr&&usr.pinHash)||'');if(st.startsWith('s3$'))return s3Verify(h,st);if(st.startsWith('s2$'))return st===h;return false}
+  const st=String((usr&&usr.pinHash)||'');if(st.startsWith('s3$'))return s3Verify(h,st);
+  if(st.startsWith('s2$')){const a=Buffer.from(st),b=Buffer.from(h);return a.length===b.length&&timingSafeEqual(a,b)}return false}
 async function pinMigrate(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
-  if(!String(usr.pinHash||'').startsWith('s3$')||!usr.crv){usr.pinHash=hashPinS3(h);usr.crv=crvOf(h);await saveUsers();
-    await audit('pin-migrate','PIN → s3$+crv: '+usr.login,{login:usr.login})}}
-const isLoopback=ip=>{const a=String(ip||'');return a==='127.0.0.1'||a==='::1'||a==='::ffff:127.0.0.1'};
+  let changed=false;
+  if(!String(usr.pinHash||'').startsWith('s3$')){usr.pinHash=hashPinS3(h);changed=true}
+  if('crv' in usr){delete usr.crv;changed=true}
+  if(changed){await saveUsers();await audit('pin-migrate','PIN → s3$ (crv удалён): '+usr.login,{login:usr.login})}}
 const gzEnc=obj=>GZ_PREFIX+gzipSync(Buffer.from(JSON.stringify(obj),'utf8')).toString('base64');
 const gzDec=s=>JSON.parse(gunzipSync(Buffer.from(String(s).slice(GZ_PREFIX.length),'base64')).toString('utf8'));
 function canonDecode(c){
@@ -194,10 +264,10 @@ const can=(u,k)=>!!permsOf(u)[k];
 let USERS=null;   /* null = аутентификация выключена */
 async function loadUsers(){
   if(!USERS_FILE){USERS=null;return}
-  const d=await j(USERS_FILE,{users:[]});
+  const d=await loadEnc(USERS_FILE,{users:[]});
   USERS=Array.isArray(d)?d:(d.users||[]);
 }
-async function saveUsers(){if(USERS_FILE&&USERS)await save(USERS_FILE,{users:USERS})}
+async function saveUsers(){if(USERS_FILE&&USERS)await saveEnc(USERS_FILE,{users:USERS},0o600)}
 const findUser=l=>USERS?USERS.find(u=>u.login===l):null;
 /* 3.34: SSO — разрешение пользователя по доверенному заголовку (с авторегистрацией) */
 async function ssoUser(login,name){
@@ -237,15 +307,32 @@ function tokUser(t){
   if(!u||u.blocked){TOKENS.delete(t);return null}
   return{login:u.login,role:u.role||'viewer',emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],ts:s.ts};
 }
-function invalidateTokens(login){
+function invalidateTokens(login,closeWs=true){
   for(const[t,s]of TOKENS)if(s.login===login)TOKENS.delete(t);
   for(const[c,l]of ADMIN_SESSIONS)if(l===login)ADMIN_SESSIONS.delete(c);
+  if(closeWs){
+    for(const c of CLIENTS){
+      if(c.login===login){
+        c.token='';c.login='';
+        try{c.close(4001,'session revoked')}catch(e){}
+      }
+    }
+  }
 }
-setInterval(()=>{for(const[t,s]of TOKENS)if(s.exp&&now()>s.exp)TOKENS.delete(t)},60000).unref?.();
+setInterval(()=>{
+  const ts=now();
+  for(const[t,s]of TOKENS)if(s.exp&&ts>s.exp)TOKENS.delete(t);
+  for(const[k,r]of LOGIN_FAILS)if(!r||r.until+600000<ts)LOGIN_FAILS.delete(k);
+  const keepDay=localDay();
+  for(const k of Object.keys(QUOTA_USED))if(!k.endsWith('|'+keepDay))delete QUOTA_USED[k];
+  const keepHr=':'+brigHourKey();
+  for(const k of Object.keys(BRIG_QUOTA_USED))if(!k.endsWith(keepHr))delete BRIG_QUOTA_USED[k];
+},60000).unref?.();
 /* R-07: защита от перебора PIN — экспоненциальная задержка по логину+IP */
 const LOGIN_FAILS=new Map();
+const LOGIN_FAILS_MAX=5000;
 function loginLocked(key){const r=LOGIN_FAILS.get(key);return r&&r.until>now()?Math.ceil((r.until-now())/1000):0}
-function noteLoginFail(key){const r=LOGIN_FAILS.get(key)||{count:0,until:0};r.count++;r.until=now()+Math.min(30000,500*Math.pow(2,Math.min(r.count,8)));LOGIN_FAILS.set(key,r)}
+function noteLoginFail(key){if(LOGIN_FAILS.size>=LOGIN_FAILS_MAX&&!LOGIN_FAILS.has(key)){const oldest=LOGIN_FAILS.keys().next().value;if(oldest!==undefined)LOGIN_FAILS.delete(oldest)}const r=LOGIN_FAILS.get(key)||{count:0,until:0};r.count++;r.until=now()+Math.min(30000,500*Math.pow(2,Math.min(r.count,8)));LOGIN_FAILS.set(key,r)}
 function noteLoginOk(key){LOGIN_FAILS.delete(key)}
 const ANON={login:'',role:'viewer',emp:null,allow:[],deny:[],modsOff:[]};
 function authOf(msg,sock){
@@ -287,34 +374,8 @@ let REPLICA_OFF=false;       /* повысили реплику до primary */
 /* ===== 3.30: ХРАНИЛИЩЕ КАНОНА: JSON-файл (по умолчанию) или SQLite (PT_DB),
    опционально шифрование at rest AES-256-GCM (PT_CANON_KEY) — 152-ФЗ ===== */
 const DB_FILE=E('PT_DB')?path.resolve(E('PT_DB')):null;
-const CANON_KEY=E('PT_CANON_KEY')||'';
 let DB=null;
 const requireSql=createRequire(import.meta.url);
-const CANON_SALT=randomBytes(16).toString('base64');
-const _keyCache=new Map();
-function deriveKey(saltB64){if(_keyCache.has(saltB64))return _keyCache.get(saltB64);
-  const k=scryptSync(CANON_KEY,Buffer.from(saltB64,'base64'),32);_keyCache.set(saltB64,k);return k}
-function encWrap(obj){
-  if(!CANON_KEY)return JSON.stringify(obj);
-  const iv=randomBytes(12);
-  const c=createCipheriv('aes-256-gcm',deriveKey(CANON_SALT),iv);
-  const data=Buffer.concat([c.update(JSON.stringify(obj),'utf8'),c.final()]);
-  return JSON.stringify({enc:'aes-256-gcm',kdf:'scrypt',salt:CANON_SALT,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')});
-}
-function decWrap(txt){
-  if(txt==null)return null;
-  let o;try{o=JSON.parse(txt)}catch(e){return null}
-  if(o&&o.enc==='aes-256-gcm'){
-    if(!CANON_KEY)return null;
-    try{
-      const key=o.kdf==='scrypt'?deriveKey(o.salt):createHash('sha256').update(CANON_KEY).digest();
-      const d=createDecipheriv('aes-256-gcm',key,Buffer.from(o.iv,'base64'));
-      d.setAuthTag(Buffer.from(o.tag,'base64'));
-      return JSON.parse(Buffer.concat([d.update(Buffer.from(o.data,'base64')),d.final()]).toString('utf8'));
-    }catch(e){return null}
-  }
-  return o;
-}
 async function initDb(){
   if(DB)return;
   const initSqlJs=requireSql('sql.js');
@@ -384,11 +445,15 @@ async function _persistCanonImpl(){
   if(CANON&&!CANON.gz&&CANON.data){try{CANON.gz=gzEnc(JSON.parse(CANON.data));CANON.data=null}catch(e){}}
   if(DB){
     try{
-      DB.run('REPLACE INTO canon(id,counter,ts,by,gz) VALUES(1,?,?,?,?)',[CANON.counter,CANON.ts,CANON.by||'',CANON.gz||'']);
-      DB.run('REPLACE INTO hist(counter,ts,by,gz) VALUES(?,?,?,?)',[CANON.counter,CANON.ts,CANON.by||'',CANON.gz||'']);
-      DB.run('DELETE FROM hist WHERE counter NOT IN (SELECT counter FROM hist ORDER BY counter DESC LIMIT 50)');
-      const cutoff=now()-(+(E('PT_HIST_DAYS')||30))*864e5;
-      DB.run('DELETE FROM hist WHERE ts<'+cutoff);
+      DB.run('BEGIN');
+      try{
+        DB.run('REPLACE INTO canon(id,counter,ts,by,gz) VALUES(1,?,?,?,?)',[CANON.counter,CANON.ts,CANON.by||'',CANON.gz||'']);
+        DB.run('REPLACE INTO hist(counter,ts,by,gz) VALUES(?,?,?,?)',[CANON.counter,CANON.ts,CANON.by||'',CANON.gz||'']);
+        DB.run('DELETE FROM hist WHERE counter NOT IN (SELECT counter FROM hist ORDER BY counter DESC LIMIT 50)');
+        const cutoff=now()-(+(E('PT_HIST_DAYS')||30))*864e5;
+        DB.run('DELETE FROM hist WHERE ts<'+cutoff);
+        DB.run('COMMIT');
+      }catch(txErr){try{DB.run('ROLLBACK')}catch(_){}throw txErr}
       const bytes=Buffer.from(DB.export());
       await atomicWrite(DB_FILE,CANON_KEY?encWrap({dbB64:bytes.toString('base64')}):bytes);
       return;
@@ -411,14 +476,14 @@ async function _persistCanonImpl(){
 await loadCanon();
 
 /* ---------- сигналы ---------- */
-let SIGS=await j(SIG_FILE,{sigs:[]});
+let SIGS=await loadEnc(SIG_FILE,{sigs:[]});
 if(!Array.isArray(SIGS.sigs))SIGS={sigs:[]};
-const persistSigs=()=>save(SIG_FILE,SIGS).catch(()=>{});
+const persistSigs=()=>saveEnc(SIG_FILE,SIGS).catch(()=>{});
 
 /* ---------- чат ---------- */
-let CHAT=await j(CHAT_FILE,{msgs:[]});
+let CHAT=await loadEnc(CHAT_FILE,{msgs:[]});
 if(!Array.isArray(CHAT.msgs))CHAT={msgs:[]};
-const persistChat=()=>save(CHAT_FILE,{msgs:CHAT.msgs.slice(-CHAT_MAX)}).catch(()=>{});
+const persistChat=()=>saveEnc(CHAT_FILE,{msgs:CHAT.msgs.slice(-CHAT_MAX)}).catch(()=>{});
 
 /* ---------- 3.35: журнал обмена (выгрузки/импорты «1С»/СКУД/OCR) и справочник кодов Т-13 ---------- */
 let XCHG=decWrap(await readFile(XCHG_FILE,'utf8').catch(()=>null))||{items:[]};   /* R-06/SRV-23: чтение с расшифровкой (legacy plaintext совместим) */
@@ -426,19 +491,19 @@ if(!XCHG||!Array.isArray(XCHG.items))XCHG={items:[]};
 if(!XCHG||!Array.isArray(XCHG.items))XCHG={items:[]};
 XCHG.items=XCHG.items.slice(0,XCHG_MAX);
 const persistXchg=()=>atomicWrite(XCHG_FILE,encWrap({items:XCHG.items.slice(0,XCHG_MAX)})).catch(()=>{});   /* R-06/SRV-23: at-rest шифрование журнала обмена (ПДн импортов) */
-let XMAP=await j(MAP_FILE,{items:[],ts:0,by:''});
+let XMAP=await loadEnc(MAP_FILE,{items:[],ts:0,by:''});
 if(!XMAP||!Array.isArray(XMAP.items))XMAP={items:[],ts:0,by:''};
-const persistXmap=()=>save(MAP_FILE,XMAP).catch(()=>{});
+const persistXmap=()=>saveEnc(MAP_FILE,XMAP).catch(()=>{});
 /* ===== 3.49: общий справочник бригад ротаций (GET/PUT /api/v1/brigades) ===== */
 const BRIG_FILE=path.resolve(E('PT_BRIG_FILE')||path.join(__dirname,'plan-tabel-brigades.json'));
-let BRIG=await j(BRIG_FILE,{items:[],ts:0,by:''});
+let BRIG=await loadEnc(BRIG_FILE,{items:[],ts:0,by:''});
 if(!BRIG||!Array.isArray(BRIG.items))BRIG={items:[],ts:0,by:''};
-const persistBrig=()=>save(BRIG_FILE,BRIG).catch(()=>{});
+const persistBrig=()=>saveEnc(BRIG_FILE,BRIG).catch(()=>{});
 /* ===== 3.53: общий справочник лимитов ФОТ (GET/PUT /api/v1/budgets) ===== */
 const BUDG_FILE=path.resolve(E('PT_BUDGET_FILE')||path.join(__dirname,'plan-tabel-budgets.json'));
-let BUDG=await j(BUDG_FILE,{items:{},ts:0,by:''});
+let BUDG=await loadEnc(BUDG_FILE,{items:{},ts:0,by:''});
 if(!BUDG||typeof BUDG.items!=='object'||Array.isArray(BUDG.items))BUDG={items:{},ts:0,by:''};
-const persistBudg=()=>save(BUDG_FILE,BUDG).catch(()=>{});
+const persistBudg=()=>saveEnc(BUDG_FILE,BUDG).catch(()=>{});
 /* коды унифицированной формы Т-13 (зеркалит клиентский T13_REASONS) */
 const T13_CODES=['Я','Н','РВ','С','К','ОТ','ОД','Б','ДО','У','ПР','НН','НС','В'];
 function buildAutoMap(st){
@@ -495,8 +560,8 @@ function findAppFile(){
   try{
     /* поиск HTML приложения рядом с сервером: приоритет свежей offline-сборке, затем обычной */
     const all=readdirSync(ROOT).filter(f=>/\.html$/i.test(f)&&/План-табель/.test(f));
-    const score=f=>(f.includes('offline')?100:0)+(parseFloat((f.match(/WFM-([0-9.]+)/)||[0,'0'])[1])||0);
-    all.sort((a,b)=>score(b)-score(a));
+    const verNum=f=>{const m=f.match(/WFM-(\d+)\.(\d+)/);return m?(+m[1]*1000+ +m[2]):0};
+    all.sort((a,b)=>(verNum(b)-verNum(a))||((b.includes('offline')?1:0)-(a.includes('offline')?1:0)));
     return all.length?path.join(ROOT,all[0]):null;
   }catch(e){return null}
 }
@@ -509,15 +574,32 @@ const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=u
   '.gz':'application/gzip','.wasm':'application/wasm','.png':'image/png','.jpg':'image/jpeg',
   '.svg':'image/svg+xml','.ico':'image/x-icon','.woff2':'font/woff2'};
 
+function setSecurityHeaders(res,isAdmin){
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','same-origin');
+  res.setHeader('X-Frame-Options',isAdmin?'DENY':'SAMEORIGIN');
+  res.setHeader('Content-Security-Policy',isAdmin
+    ?"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+    :"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://cdn.sheetjs.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss: https://cdn.sheetjs.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'");
+}
 const server=http.createServer(async(req,res)=>{
-  const u=new URL(req.url,'http://x');
+  let u;
+  try{u=new URL(req.url||'/', 'http://x')}catch(e){
+    res.writeHead(400,{'Content-Type':'text/plain; charset=utf-8'});return res.end('некорректный URL');
+  }
   const p=u.pathname;
+  setSecurityHeaders(res,p==='/admin'||p.startsWith('/admin/'));
   try{
     if((p==='/metrics'||p==='/status')&&METRICS_TOKEN){
       const mt=String(req.headers.authorization||'').replace(/^Bearer /i,'')||u.searchParams.get('token')||'';
-      if(mt!==METRICS_TOKEN){res.writeHead(401,{'Content-Type':'text/plain; charset=utf-8'});return res.end('требуется токен мониторинга (PT_METRICS_TOKEN)')}
+      if(!safeEq(mt,METRICS_TOKEN)){res.writeHead(401,{'Content-Type':'text/plain; charset=utf-8'});return res.end('требуется токен мониторинга (PT_METRICS_TOKEN)')}
     }
-    if(p.startsWith('/api/v1/')){return await apiHttp(req,res,u,p)}   /* 3.30: REST API · R-01: await для перехвата отказов */
+    if(p.startsWith('/api/v1/')){
+      if(['POST','PUT','DELETE'].includes(req.method)&&!originOk(req)){
+        res.writeHead(403,{'Content-Type':'application/json'});return res.end(JSON.stringify({err:'origin не разрешён (CSRF/PT_ALLOWED_ORIGINS)'}));
+      }
+      return await apiHttp(req,res,u,p);
+    }   /* 3.30: REST API · R-01: await для перехвата отказов */
     if(p==='/'||p==='/index.html'){
       if(!APP_FILE||!existsSync(APP_FILE)){res.writeHead(404,{'Content-Type':'text/plain; charset=utf-8'});return res.end('PT_FILE не задан и HTML приложения не найден рядом с сервером')}
       const st=await stat(APP_FILE);
@@ -582,7 +664,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(p==='/admin'||p.startsWith('/admin/')){return await adminHttp(req,res,u)}
     if(p.startsWith('/ocr/')){
-      const rel=decodeURIComponent(p.slice(5)).replace(/\.\./g,'');
+      let rel;try{rel=decodeURIComponent(p.slice(5)).replace(/\.\./g,'')}catch(e){res.writeHead(400);return res.end('bad path')}
       const f=path.resolve(OCR_DIR,rel);
       if((f!==OCR_DIR&&!f.startsWith(OCR_DIR+path.sep))||!existsSync(f)){res.writeHead(404);return res.end('not found')}
       const buf=await readFile(f);
@@ -596,8 +678,10 @@ const server=http.createServer(async(req,res)=>{
 });
 
 /* ---------- 3.31: серверный OCR (Tesseract в Node, ассеты server/ocr) ---------- */
+const OCR_LANG_ALLOW=new Set(['rus','eng','rus+eng','eng+rus']);
 let OCR_WORKERS=null;
 function ocrWorker(lang){
+  lang=OCR_LANG_ALLOW.has(lang)?lang:'rus';
   OCR_WORKERS=OCR_WORKERS||new Map();
   if(!OCR_WORKERS.has(lang)){
     const T=requireSql('tesseract.js');
@@ -639,6 +723,7 @@ async function applyTabelRows(m,AU,retryOf){
   const codeWarn={};
   const ops=[];let unknown=0,mapped=0;
   for(const r of m.rows){
+    if(!r||typeof r!=='object'){unknown++;continue}
     const eid=r.eid||(r.tab!=null&&byTab[String(r.tab)])||byName[String(r.name||'').trim().toLowerCase()];
     const d=+r.d;
     if(!eid||!d||d<1||d>31){unknown++;continue}
@@ -680,6 +765,7 @@ async function applySkudRows(m,AU,retryOf){
   (st.employees||[]).forEach(e=>{if(e.tab!=null&&e.tab!=='')byTab[String(e.tab)]=e.id;byName[String(e.name||'').trim().toLowerCase()]=e.id});
   const byDay={};let unknown=0;
   for(const r of m.rows){
+    if(!r||typeof r!=='object'){unknown++;continue}
     const eid=r.eid||(r.tab!=null&&byTab[String(r.tab)])||byName[String(r.name||'').trim().toLowerCase()];
     if(!eid){unknown++;continue}
     const t=typeof r.ts==='number'?r.ts:Date.parse(String(r.ts).replace(' ','T'));
@@ -752,7 +838,8 @@ async function apiHttp(req,res,u,p){
   if(USERS&&!su&&p!=='/api/v1/login')return sendJ(401,{err:'требуется аутентификация: POST /api/v1/login {login,pin}'});
   if(p==='/api/v1/login'){
     if(!USERS)return sendJ(400,{err:'аутентификация выключена (нет PT_USERS_FILE): API доступно без токена'});
-    const lk='rest:'+safeStr(m.login,60)+':'+(req.socket.remoteAddress||'');
+    if(REQUIRE_TLS&&!isTlsReq(req))return sendJ(426,{err:'требуется HTTPS/TLS для входа (PT_REQUIRE_TLS=1)'});
+    const lk='rest:'+safeStr(m.login,60)+':'+peerIpOf(req);
     const lock=loginLocked(lk);if(lock)return sendJ(429,{err:'слишком много попыток входа, повторите через '+lock+' с'});
     const usr=findUser(safeStr(m.login,60));
     const pinOk=usr&&pinVerify(usr,safeStr(m.pin,64));
@@ -859,7 +946,7 @@ async function apiHttp(req,res,u,p){
   }
   if(p==='/api/v1/users'&&USERS){
     if(!can(AU,'admin'))return sendJ(403,{err:'нужны права администратора'});
-    if(req.method==='GET')return sendJ(200,{ok:1,users:USERS.map(x=>({...x,pinHash:'***',crv:x.crv?'***':undefined}))});
+    if(req.method==='GET')return sendJ(200,{ok:1,users:USERS.map(x=>({...x,pinHash:'***',crv:undefined}))});
     if(req.method==='POST'){const adm=await adminApi({action:'userSave',user:m.user||{}},AU);return sendJ(adm.ok?200:400,adm)}
   }
   /* ===== 3.35: коннектор «1С» — справочник сопоставления кодов Т-13 ↔ причины ===== */
@@ -880,6 +967,7 @@ async function apiHttp(req,res,u,p){
     const codes={};(st.reasons||[]).forEach(r=>codes[String(r.code||'').toUpperCase()]=1);
     const errors=[],warnings=[],seen={},items=[];
     m.items.forEach(it=>{
+      if(!it||typeof it!=='object'){errors.push({row:items.length,err:'элемент должен быть объектом'});return}
       const t13=String(it.t13||'').trim().toUpperCase().slice(0,4);
       const local=String(it.local==null?'':it.local).trim().slice(0,12);
       const note=String(it.note||'').slice(0,120);
@@ -937,7 +1025,7 @@ async function apiHttp(req,res,u,p){
       let plan=0;
       es.forEach(e=>{
         const raw=pm[e.id]&&pm[e.id][d];if(!raw)return;
-        const code=String(raw).split('/')[0];
+        const code=parseCellCode(raw);
         const r=reasons.find(x=>x.code===code);
         if(!r)return;
         const hit=mode==='duty'?r.cat==='duty':(r.coeff>0&&r.cat!=='off');
@@ -961,11 +1049,12 @@ async function apiHttp(req,res,u,p){
     }
     if(!Array.isArray(m.items))return sendJ(400,{err:'ожидается {items:[{id,name,patId,anchor,offset,members,ts?}]}'});
     if(m.items.length>200)return sendJ(400,{err:'слишком много бригад (максимум 200)'});
-    const errors=[];const byId={};BRIG.items.forEach(it=>byId[it.id]=it);
+    const errors=[];const byId=Object.create(null);BRIG.items.forEach(it=>{if(it&&!BAD_KEYS.has(it.id))byId[it.id]=it});
     let touched=0;
     m.items.forEach(it=>{
+      if(!it||typeof it!=='object'){errors.push({err:'элемент бригады должен быть объектом'});return}
       const id=String(it.id||'').slice(0,40);
-      if(!id){errors.push({err:'пустой id бригады'});return}
+      if(!id||BAD_KEYS.has(id)){errors.push({err:'недопустимый id бригады'});return}
       const rec={id,
         name:String(it.name||'').slice(0,80)||('бригада '+id),
         patId:String(it.patId||'').slice(0,40),
@@ -1008,9 +1097,10 @@ async function apiHttp(req,res,u,p){
       if(!lim||typeof lim!=='object'||Array.isArray(lim)){errors.push({mk,err:'ожидается объект лимитов по подразделениям'});return}
       const deps=Object.keys(lim);
       if(deps.length>100){errors.push({mk,err:'слишком много подразделений (максимум 100)'});return}
-      const rec={limits:{},ts:+lim.ts||now(),by:AU.login||'api'};
+      const rec={limits:Object.create(null),ts:+lim.ts||now(),by:AU.login||'api'};
       deps.forEach(did=>{
         if(did==='ts'||did==='by')return;
+        if(BAD_KEYS.has(did)){errors.push({mk,dept:did,err:'недопустимый идентификатор подразделения'});return}
         const v=lim[did];
         if(v!==null&&(typeof v!=='number'||!isFinite(v)||v<0)){errors.push({mk,dept:did,err:'лимит — число ≥ 0 или null'});return}
         rec.limits[String(did).slice(0,40)]=v;
@@ -1054,7 +1144,8 @@ async function adminHttp(req,res,u){
     let login='',pin='';
     if(b.startsWith('{')){let o;try{o=JSON.parse(b||'{}')}catch(e){return send(400,adminLoginPage('Неверный формат запроса.'),'text/html; charset=utf-8')}login=safeStr(o.login,60);pin=safeStr(o.pin,64)}
     else{const q=new URLSearchParams(b);login=safeStr(q.get('login'),60);pin=safeStr(q.get('pin'),64)}
-    const lk='adm:'+login+':'+(req.socket.remoteAddress||'');
+    if(REQUIRE_TLS&&!isTlsReq(req))return send(426,adminLoginPage('Требуется HTTPS/TLS для входа администратора.'),'text/html; charset=utf-8');
+    const lk='adm:'+login+':'+peerIpOf(req);
     const lock=loginLocked(lk);if(lock)return send(429,adminLoginPage('Слишком много попыток входа. Повторите через '+lock+' с.'),'text/html; charset=utf-8');
     const usr=findUser(login);
     const pinOk=usr&&pinVerify(usr,pin);
@@ -1076,6 +1167,7 @@ async function adminHttp(req,res,u){
     return res.end(adminPage());
   }
   if(u.pathname==='/admin/api'){
+    if(!originOk(req))return send(403,JSON.stringify({err:'origin не разрешён'}));
     let b='';try{b=await readBody(req,BODY_MAX)}catch(e){res.setHeader('Connection','close');return send(413,JSON.stringify({err:'слишком большой запрос'}))}
     let m={};try{m=JSON.parse(b||'{}')}catch(e){}
     return send(200,JSON.stringify(await adminApi(m,adminUser||{login:'local',role:'admin'})));
@@ -1107,7 +1199,7 @@ async function adminApi(m,au){
       return [o.ts,new Date(o.ts||0).toISOString(),o.ev,o.detail,o.login||''].map(esc).join(';')}catch(e){return ''}}).filter(Boolean).join('\n');
     return{ok:1,csv};
   }
-  if(act==='users')return{ok:1,users:(USERS||[]).map(u=>({...u,pinHash:u.pinHash?'***':'',crv:u.crv?'***':undefined}))};
+  if(act==='users')return{ok:1,users:(USERS||[]).map(u=>({...u,pinHash:u.pinHash?'***':'',crv:undefined}))};
   if(act==='userSave'){
     if(!USERS)return{ok:0,err:'аутентификация выключена (нет PT_USERS_FILE)'};
     const u=m.user||{};if(!u.login)return{ok:0,err:'нет логина'};
@@ -1117,10 +1209,12 @@ async function adminApi(m,au){
     else{
       const np=safeStr(u.pin,64);
       if(np.length<6)return{ok:0,err:'для нового пользователя нужен PIN не короче 6 символов (дефолтный PIN запрещён)'};
-      USERS.push({login:safeStr(u.login,60),pinHash:hashPinS3(hashPin(np)),crv:crvOf(hashPin(np)),role:u.role||'viewer',
-        emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});   /* R-07 */
+      USERS.push({login:safeStr(u.login,60),pinHash:hashPinS3(hashPin(np)),role:u.role||'viewer',
+        emp:u.emp||null,allow:u.allow||[],deny:u.deny||[],modsOff:u.modsOff||[],blocked:false});   /* Wave 1 P0: без crv */
     }
-    await saveUsers();invalidateTokens(safeStr(u.login,60));broadcastPerms(findUser(u.login));
+    const savedU=findUser(u.login);
+    await saveUsers();invalidateTokens(safeStr(u.login,60),!!(savedU&&savedU.blocked));
+    if(savedU&&!savedU.blocked)broadcastPerms(savedU);
     await audit('user-save','пользователь сохранён: '+u.login,{by:au.login});
     return{ok:1};
   }
@@ -1132,7 +1226,7 @@ async function adminApi(m,au){
   if(act==='resetPin'){
     const usr=findUser(m.login);if(!usr)return{ok:0,err:'нет пользователя'};
     const np=safeStr(m.pin,64);if(np.length<6)return{ok:0,err:'PIN не короче 6 символов'};
-    usr.pinHash=hashPinS3(hashPin(np));usr.crv=crvOf(hashPin(np));await saveUsers();invalidateTokens(m.login);   /* R-07 */
+    usr.pinHash=hashPinS3(hashPin(np));delete usr.crv;await saveUsers();invalidateTokens(m.login);   /* Wave 1 P0: без crv */
     await audit('pin-reset','сброшен PIN '+m.login,{by:au.login});return{ok:1};
   }
   if(act==='sigs')return{ok:1,sigs:SIGS.sigs.slice(0,600)};
@@ -1248,21 +1342,21 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #1d2740;
 .row{display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px dashed #1d2740;flex-wrap:wrap}</style>
 <script>
 const api=(action,body)=>fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...body})}).then(r=>r.json());
-const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"'\x60]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','\x60':'&#96;'}[c]));
 async function refresh(){
   const st=await api('state');
   document.getElementById('st').textContent='клиентов: '+st.clients+' · канон №'+(st.canon?st.canon.counter:0)+(st.replica?' · РЕПЛИКА':'');
   document.getElementById('node').innerHTML=st.replica
-    ?'<div>Режим: <b>реплика</b> (только чтение).</div><button onclick="api(&quot;promote&quot;).then(refresh)">Повысить до primary</button>'
+    ?'<div>Режим: <b>реплика</b> (только чтение).</div><button data-act="promote">Повысить до primary</button>'
     :'<div>Режим: <b>primary</b>. Квоты: '+esc(JSON.stringify(st.quotas||{}))+'</div>';
   document.getElementById('clients').innerHTML=(st.clientsList||[]).map(c=>\`<div class=row><b>\${esc(c.login)}</b>\${c.replica?' <i>реплика</i>':''} <span style=color:#8fa0bd>RTT \${c.rtt==null?'—':c.rtt+' мс'} · подключён \${new Date(c.since).toLocaleTimeString('ru-RU')}</span></div>\`).join('')||'<i style=color:#8fa0bd>клиентов нет</i>';
   const us=await api('users');
   document.getElementById('users').innerHTML=(us.users||[]).map(u=>\`
     <div class=row><b>\${esc(u.login)}</b> <span>\${esc(u.role)}</span>\${u.blocked?' <b style=color:#ef6a60>заблокирован</b>':''}
     <span style=color:#8fa0bd>emp:\${esc(u.emp||'—')} allow:\${esc((u.allow||[]).join(','))} deny:\${esc((u.deny||[]).join(','))}</span>
-    <button onclick=resetPin('\${esc(u.login)}')>PIN</button>
-    <button onclick="toggleBlock('\${esc(u.login)}',\${!!u.blocked})">\${u.blocked?'разблок.':'блок.'}</button>
-    <button onclick=delUser('\${esc(u.login)}')>✕</button></div>\`).join('')||'<i style=color:#8fa0bd>аутентификация выключена (нет PT_USERS_FILE)</i>';
+    <button data-act="resetPin" data-login="\${esc(u.login)}">PIN</button>
+    <button data-act="toggleBlock" data-login="\${esc(u.login)}" data-blocked="\${u.blocked?'1':'0'}">\${u.blocked?'разблок.':'блок.'}</button>
+    <button data-act="delUser" data-login="\${esc(u.login)}">✕</button></div>\`).join('')||'<i style=color:#8fa0bd>аутентификация выключена (нет PT_USERS_FILE)</i>';
   const sg=await api('sigs');
   document.getElementById('sigs').innerHTML=(sg.sigs||[]).slice(0,80).map(s=>{
     const acked=Object.keys(s.acks||{});
@@ -1270,10 +1364,10 @@ async function refresh(){
       <span style=color:#8fa0bd>\${new Date(s.ts).toLocaleString('ru-RU')} · квитировали \${acked.length}: \${esc(acked.join(', ')||'—')}</span></div>\`}).join('')||'—';
   const bk=await api('backups');
   document.getElementById('backs').innerHTML=(bk.items||[]).map(x=>\`<div class=row>№\${x.counter} · метка \${esc(x.stamp||'')}
-    <button onclick="restoreBk('\${esc(x.file)}')">восстановить</button></div>\`).join('')||'<i style=color:#8fa0bd>копий пока нет — создаются по расписанию (PT_BACKUP_CRON / PT_BACKUP_EVERY_MIN) или кнопкой</i>';
+    <button data-act="restoreBk" data-file="\${esc(x.file)}">восстановить</button></div>\`).join('')||'<i style=color:#8fa0bd>копий пока нет — создаются по расписанию (PT_BACKUP_CRON / PT_BACKUP_EVERY_MIN) или кнопкой</i>';
   const hs=await api('hist');
   document.getElementById('hist').innerHTML=(hs.items||[]).map(h=>\`<div class=row>№\${h.counter} · \${new Date(h.ts).toLocaleString('ru-RU')}
-    <button onclick=rollback('\${esc(h.file)}')>откатить</button></div>\`).join('')||'—';
+    <button data-act="rollback" data-file="\${esc(h.file)}">откатить</button></div>\`).join('')||'—';
   const au=await api('audit',{limit:120});
   document.getElementById('aud').innerHTML=(au.lines||[]).map(l=>\`<div>\${new Date(l.ts).toLocaleTimeString('ru-RU')} <b>\${esc(l.ev)}</b> \${esc(l.detail||'')}</div>\`).join('')||'—';
   try{await loadXchg()}catch(e){}
@@ -1291,7 +1385,7 @@ async function loadXchg(){
         <td>\${esc(x.detail||'')}</td>
         <td style=font-family:monospace>\${esc(Object.entries(x.counters||{}).map(([k,v])=>k+'='+v).join(' '))}</td>
         <td>\${esc(x.by||'—')}</td>
-        <td>\${x.hasPayload&&x.status!=='ok'?'<button onclick="retryX(\\''+esc(x.id)+'\\')">↻ повтор</button>':''}\${x.retries?' <span style=color:#8fa0bd>×'+x.retries+'</span>':''}</td></tr>\`).join('')
+        <td>\${x.hasPayload&&x.status!=='ok'?'<button data-act="retryX" data-id="'+esc(x.id)+'">↻ повтор</button>':''}\${x.retries?' <span style=color:#8fa0bd>×'+x.retries+'</span>':''}</td></tr>\`).join('')
       +'</tbody></table>'
     :'<i style=color:#8fa0bd>журнал обмена пуст — записи появляются при выгрузках и импортах «1С»/СКУД/OCR</i>';
 }
@@ -1301,12 +1395,29 @@ async function retryX(id){
   alert(r.ok?('Повтор выполнен: '+r.status+(r.detail?' — '+r.detail:'')):('Повтор не выполнен: '+r.err));
   loadXchg();refresh();
 }
-async function addUser(){const login=document.getElementById('nLogin').value.trim();if(!login)return;
-  await api('userSave',{user:{login,pin:document.getElementById('nPin').value||'0000',
-    role:document.getElementById('nRole').value,emp:document.getElementById('nEmp').value.trim()||null}});refresh()}
-async function delUser(l){if(!confirm('Удалить '+l+'?'))return;await api('userDel',{login:l});refresh()}
-async function resetPin(l){const p=prompt('Новый PIN (4–16 цифр) для '+l);if(!p)return;await api('resetPin',{login:l,pin:p});alert('PIN установлен')}
-async function toggleBlock(l,b){const us=await api('users');const u=(us.users||[]).find(x=>x.login===l);if(u)await api('userSave',{user:{...u,blocked:!b}});refresh()}
+async function addUser(){const login=document.getElementById('nLogin').value.trim();const pin=document.getElementById('nPin').value;
+  if(!login)return alert('Введите логин');if(pin.length<6)return alert('PIN должен быть не короче 6 символов');
+  const r=await api('userSave',{user:{login,pin,
+    role:document.getElementById('nRole').value,emp:document.getElementById('nEmp').value.trim()||null}});
+  if(!r||!r.ok)return alert('Ошибка сохранения: '+(r&&r.err||'неизвестно'));
+  document.getElementById('nLogin').value='';document.getElementById('nPin').value='';refresh()}
+async function delUser(l){if(!confirm('Удалить '+l+'?'))return;const r=await api('userDel',{login:l});if(!r||!r.ok)alert('Ошибка удаления: '+(r&&r.err||'неизвестно'));refresh()}
+async function resetPin(l){const p=prompt('Новый PIN (не короче 6 символов) для '+l);if(!p)return;
+  if(p.length<6)return alert('PIN должен быть не короче 6 символов');
+  const r=await api('resetPin',{login:l,pin:p});
+  alert(r&&r.ok?'PIN установлен':('Ошибка: '+(r&&r.err||'неизвестно')))}
+async function toggleBlock(l,b){const us=await api('users');const u=(us.users||[]).find(x=>x.login===l);
+  if(u){const r=await api('userSave',{user:{...u,blocked:!b}});if(!r||!r.ok)alert('Ошибка: '+(r&&r.err||'неизвестно'))}refresh()}
+document.addEventListener('click',e=>{const btn=e.target&&e.target.closest&&e.target.closest('button[data-act]');if(!btn)return;
+  const act=btn.dataset.act;
+  if(act==='promote')api('promote').then(refresh);
+  else if(act==='resetPin')resetPin(btn.dataset.login);
+  else if(act==='toggleBlock')toggleBlock(btn.dataset.login,btn.dataset.blocked==='1');
+  else if(act==='delUser')delUser(btn.dataset.login);
+  else if(act==='restoreBk')restoreBk(btn.dataset.file);
+  else if(act==='rollback')rollback(btn.dataset.file);
+  else if(act==='retryX')retryX(btn.dataset.id);
+});
 async function sendSig(){const t=document.getElementById('sigText').value.trim();if(!t)return;
   await api('signal',{text:t,sev:document.getElementById('sigSev').value});document.getElementById('sigText').value='';refresh()}
 async function rollback(f){if(!confirm('Откатить канон к этой версии? Текущая будет заменена.'))return;await api('rollback',{file:f});refresh()}
@@ -1323,14 +1434,19 @@ const WSS=new WebSocketServer({server,maxPayload:WS_MAX});   /* R-01: лимит
 const CLIENTS=new Set();
 function broadcast(m,except){
   const s=JSON.stringify(m);
-  for(const c of WSS.clients){if(c!==except&&c.readyState===1)try{c.send(s)}catch(e){}}
+  const allowReplica=(m&&(m.type==='update'||m.type==='state'));
+  for(const c of WSS.clients){
+    if(c===except||c.readyState!==1)continue;
+    if(USERS&&!(allowReplica&&c.isReplica)&&!tokUser(c.token))continue;
+    try{c.send(s)}catch(e){}
+  }
 }
 let _presLast=0,_presT=null;
 function broadcastPresence(){
   /* 3.34: троттлинг leading+trailing — при массовых подключениях (500+ клиентов)
      не рассылаем presence чаще раза в 1,5 с; первый вызов всегда мгновенный */
   const fire=()=>{_presLast=Date.now();
-    const logins=[...new Set([...CLIENTS].map(c=>c.login||c.by).filter(Boolean))];
+    const logins=[...new Set([...CLIENTS].filter(c=>!USERS||tokUser(c.token)).map(c=>c.login||c.by).filter(Boolean))];
     broadcast({type:'presence',logins});};
   if(Date.now()-_presLast>=1500){fire();return}
   if(_presT)clearTimeout(_presT);
@@ -1353,8 +1469,6 @@ WSS.on('connection',(ws,req)=>{
   ws._socket=req.socket;ws._headers=req.headers||{};   /* 3.34: для SSO и IP в аудите */
   ws.since=now();ws.rtt=null;ws._pingTs=0;   /* 3.21: статистика клиента */
   CLIENTS.add(ws);
-  /* R-07 (3.67): одноразовый nonce для challenge-response; обновляется после каждой попытки входа */
-  if(USERS){ws._crNonce={v:randomBytes(16).toString('hex'),exp:now()+CR_TTL};send(ws,{type:'authChallenge',nonce:ws._crNonce.v})}
   ws.on('message',async data=>{
     let m;try{m=JSON.parse(data.toString('utf8'))}catch(e){return}
     try{await handle(ws,m)}catch(e){
@@ -1395,6 +1509,7 @@ async function doPush(AU,o){
   const incoming={counter:0,ts:+o.ts||now(),by:String(o.by||AU.login||'').slice(0,60),org:o.org||'',
     gz:o.gz||null,data:o.gz?null:(o.data||null)};
   if(!incoming.gz&&!incoming.data)return{kind:'err',text:'пустая публикация'};
+  {const chkSt=canonDecode(incoming);const stErr=validateStateObj(chkSt);if(stErr)return{kind:'err',text:'невалидный канон: '+stErr}}
   if(USERS&&(can(AU,'planOnly')||!can(AU,'staff')||!can(AU,'import'))){
     const newState=canonDecode(incoming),oldState=canonDecode(CANON);
     if(newState&&oldState){
@@ -1469,7 +1584,6 @@ async function doOps(AU,cid,ops){
     await audit('ops-invalid','батч отклонён: '+verr.slice(0,3).join('; '),{login:AU.login,cid});
     return{kind:'err',reason:'батч отклонён: '+verr[0],errors:verr.slice(0,20)};
   }
-  const before=JSON.stringify(st);
   let applied=0;
   try{
     for(const op of ops){
@@ -1482,7 +1596,7 @@ async function doOps(AU,cid,ops){
     await audit('ops-err',String(e.message||e).slice(0,160),{login:AU.login,cid});
     return{kind:'err',reason:String(e.message||e).slice(0,160)};
   }
-  if(JSON.stringify(st)===before&&applied===0){
+  if(applied===0){
     return{kind:'ok',counter:CANON?CANON.counter:0,quotaLeft:quotaLeft(AU.role),applied:0,changed:false};
   }
   CANON={counter:(CANON?CANON.counter:0)+1,ts:now(),by:CANON?CANON.by:AU.login,
@@ -1499,7 +1613,7 @@ async function handle(ws,m){
   if(t==='replicaHello'){
     if(USERS||SHARED_SECRET){
       if(!SHARED_SECRET){audit('replica-deny','реплика отклонена: PT_SHARED_SECRET не задан');return send(ws,{type:'err',text:'replica secret not configured'})}
-      if(m.secret!==SHARED_SECRET){audit('replica-deny','реплика с неверным секретом');return send(ws,{type:'err',text:'secret mismatch'})}
+      if(!safeEq(m.secret,SHARED_SECRET)){audit('replica-deny','реплика с неверным секретом');return send(ws,{type:'err',text:'secret mismatch'})}
     }
     ws.isReplica=true;ws.by='replica';
     send(ws,{type:'state',canon:CANON});
@@ -1537,41 +1651,28 @@ async function handle(ws,m){
   }
   if(t==='login'){
     if(!USERS)return send(ws,{type:'err',text:'аутентификация выключена'});
-    const lk='ws:'+safeStr(m.login,60)+':'+(ws._socket&&ws._socket.remoteAddress||'');
+    if(REQUIRE_TLS&&!isTlsReq({socket:ws._socket,headers:ws._headers}))
+      return send(ws,{type:'authfail',text:'Требуется защищённое соединение WSS/TLS (PT_REQUIRE_TLS=1)'});
+    const clientIp=peerIpOf({socket:ws._socket,headers:ws._headers});
+    const lk='ws:'+safeStr(m.login,60)+':'+clientIp;
     const lock=loginLocked(lk);if(lock)return send(ws,{type:'authfail',text:'Слишком много попыток входа, повторите через '+lock+' с'});
     const usr=findUser(safeStr(m.login,60));
-    /* R-07: ротация nonce — каждая попытка входа получает свежий challenge */
-    const n=ws._crNonce;
-    ws._crNonce={v:randomBytes(16).toString('hex'),exp:now()+CR_TTL};
-    send(ws,{type:'authChallenge',nonce:ws._crNonce.v});
-    let authMethod='';
+    /* Wave 1 P0 (NEW-02): бессольный CR (crv) полностью отключён; проверка только по salted scrypt s3$ */
     if(m.cr&&m.resp){
-      if(!n||now()>n.exp){noteLoginFail(lk);return send(ws,{type:'authfail',text:'challenge истёк — повторите вход'})}
-      if(!usr||usr.blocked){noteLoginFail(lk);await audit('auth-fail','CR: неверный вход '+safeStr(m.login,40));return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'})}
-      if(!usr.crv)return send(ws,{type:'authfail',code:'need-legacy',text:'учётка ещё не мигрирована — повторите вход'});
-      const expect=sha256(n.v+':'+usr.crv);const got=safeStr(m.resp,200);
-      if(got.length!==expect.length||!timingSafeEqual(Buffer.from(got),Buffer.from(expect))){
-        noteLoginFail(lk);await audit('auth-fail','CR: неверный ответ '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
-        return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
-      }
-      authMethod='cr';
-    }else{
-      const ph=safeStr(m.pinHash,200);
-      if(usr&&usr.crv&&!isLoopback(ws._socket&&ws._socket.remoteAddress)){
-        noteLoginFail(lk);await audit('auth-fail','legacy-вход отклонён (pass-the-hash, R-07): '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
-        return send(ws,{type:'authfail',text:'Сервер требует challenge-response — обновите клиент до 3.67+'});
-      }
-      if(!usr||usr.blocked||!ph.startsWith('s2$')||!pinVerify(usr,ph)){
-        noteLoginFail(lk);
-        await audit('auth-fail','неверный вход: '+safeStr(m.login,40),{ip:ws._socket&&ws._socket.remoteAddress});
-        return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
-      }
-      authMethod='legacy';
+      noteLoginFail(lk);await audit('auth-fail','CR (crv) отключён — требуется s3$/TLS: '+safeStr(m.login,40),{ip:clientIp});
+      return send(ws,{type:'authfail',code:'need-legacy',text:'Режим CR отключён по безопасности (NEW-02). Войдите по TLS/WSS или обновите клиент.'});
+    }
+    const rawPin=safeStr(m.pin,64);
+    const ph=rawPin?hashPin(rawPin):safeStr(m.pinHash,200);
+    if(!usr||usr.blocked||!ph.startsWith('s2$')||!pinVerify(usr,ph)){
+      noteLoginFail(lk);
+      await audit('auth-fail','неверный вход: '+safeStr(m.login,40),{ip:clientIp});
+      return send(ws,{type:'authfail',text:'Неверная пара логин/PIN'});
     }
     noteLoginOk(lk);
-    if(authMethod==='legacy')await pinMigrate(usr,safeStr(m.pinHash,200));   /* R-07: миграция при первом успехе */
+    await pinMigrate(usr,ph);   /* переводит s2$→s3$ и удаляет устаревшее поле crv */
     const token=issueToken(usr);ws.token=token;ws.login=usr.login;
-    await audit('auth-ok','вход: '+usr.login+' ('+usr.role+')',{method:authMethod});
+    await audit('auth-ok','вход: '+usr.login+' ('+usr.role+')',{method:rawPin?'pin-s3':'s2-to-s3',ip:clientIp});
     send(ws,{type:'auth',token,login:usr.login,role:usr.role||'viewer',emp:usr.emp||null,
       mods:usr.modsOff||[],perms:{allow:usr.allow||[],deny:usr.deny||[]}});
     broadcastPresence();
@@ -1679,7 +1780,6 @@ function selfReqOk(op,AU,st){
   return false;
 }
 /* R-02: запрет ключей прототипа и валидация операций до применения */
-const BAD_KEYS=new Set(['__proto__','constructor','prototype']);
 const validEid=eid=>typeof eid==='string'&&eid.length>0&&eid.length<=64&&!BAD_KEYS.has(eid);
 function validateOp(st,op){
   if(!op||typeof op!=='object')return 'операция не является объектом';
@@ -1815,7 +1915,7 @@ setInterval(()=>{
         let plan=0;
         es.forEach(e=>{
           const row=st.plan[mk3]&&st.plan[mk3][e.id];
-          const code=row?String(row[dd2.getDate()]||'').split('/')[0]:'';
+          const code=row?parseCellCode(row[dd2.getDate()]):'';
           const r=st.reasons.find(x=>x.code===code);
           if(r&&r.cat==='duty')plan++;
         });
@@ -1837,19 +1937,20 @@ setInterval(()=>{
 
 /* ---------- R-01/R-03: устойчивость процесса ---------- */
 let SHUTTING_DOWN=false;
-async function gracefulShutdown(sig){
+async function gracefulShutdown(sig,exitCode=0){
   if(SHUTTING_DOWN)return;SHUTTING_DOWN=true;
   console.log('получен '+sig+', контролируемое завершение...');
   try{server.close()}catch(e){}
   try{for(const c of WSS.clients)c.close(1001,'server shutdown')}catch(e){}
+  try{if(OCR_WORKERS)for(const pr of OCR_WORKERS.values()){pr.then(w=>w.terminate&&w.terminate()).catch(()=>{})}}catch(e){}
   try{await _persistChain}catch(e){}
   try{if(CANON)await _persistCanonImpl()}catch(e){}
-  process.exit(0);
+  process.exit(exitCode);
 }
-process.on('SIGTERM',()=>gracefulShutdown('SIGTERM'));
-process.on('SIGINT',()=>gracefulShutdown('SIGINT'));
+process.on('SIGTERM',()=>gracefulShutdown('SIGTERM',0));
+process.on('SIGINT',()=>gracefulShutdown('SIGINT',0));
 process.on('uncaughtException',e=>{console.error('FATAL uncaughtException:',e);try{audit('fatal','uncaughtException: '+String(e&&e.message||e).slice(0,200))}catch(_){}
-  if(!SHUTTING_DOWN)gracefulShutdown('uncaughtException').then(()=>process.exit(1))});
+  if(!SHUTTING_DOWN)gracefulShutdown('uncaughtException',1)});
 process.on('unhandledRejection',e=>{console.error('FATAL unhandledRejection:',e);try{audit('fatal','unhandledRejection: '+String(e&&e.message||e).slice(0,200))}catch(_){}});
 
 /* ---------- старт ---------- */

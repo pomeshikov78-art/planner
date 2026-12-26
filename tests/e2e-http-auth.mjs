@@ -24,7 +24,7 @@ writeFileSync(uf, JSON.stringify({ users: [{ login: 'editor', pinHash: hashPin('
 const env = { ...process.env, PT_PORT: String(PORT), PT_HOST: '0.0.0.0', PT_USERS_FILE: uf,
   PT_CANON: path.join(dir, 'canon.json'), PT_HIST_DIR: path.join(dir, 'hist'), PT_AUDIT: path.join(dir, 'a.jsonl'),
   PT_SIG_FILE: path.join(dir, 's.json'), PT_CHAT_FILE: path.join(dir, 'c.json'), PT_XCHG_FILE: path.join(dir, 'x.json'),
-  PT_MAP_FILE: path.join(dir, 'm.json'), PT_BRIG_FILE: path.join(dir, 'b.json'), PT_BUDG_FILE: path.join(dir, 'bu.json'),
+  PT_MAP_FILE: path.join(dir, 'm.json'), PT_BRIG_FILE: path.join(dir, 'b.json'), PT_BUDGET_FILE: path.join(dir, 'bu.json'),
   PT_BACKUP_DIR: path.join(dir, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.66.html') };
 const srv = spawn(process.execPath, ['server/sync-server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 srv.stdout.on('data', () => {}); srv.stderr.on('data', () => {});
