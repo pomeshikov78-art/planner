@@ -20,9 +20,7 @@
     {t:'pdfjsLib',u:['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
                     'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
                     'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js']},
-    {t:'XLSX',u:['https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js',
-                 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
-                 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js']},
+    {t:'XLSX',u:['https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js']},
     {t:'JSZip',u:['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
                   'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
                   'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js']},
@@ -9324,12 +9322,13 @@ function certStatus(eid,at){
     if(!exp&&c.issued&&ct.months){const i=new Date(c.issued+'T00:00:00');if(!isNaN(i.getTime())){i.setMonth(i.getMonth()+ct.months);exp=i}}
     if(!exp||isNaN(exp.getTime())){out.unknown.push({c,ct,days:null});return}
     const days=Math.round((exp-t)/864e5);
-    const item={c,ct,days,exp:exp.toISOString().slice(0,10)};
+    const item={c,ct,days,exp:localIso(exp)};
     if(days<0)out.expired.push(item);else if(days<=warn)out.soon.push(item);else out.ok.push(item);
   });
   return out;
 }
 /* отсутствуют ли ОБЯЗАТЕЛЬНЫЕ для дежурства допуски (не выданы вовсе или просрочены) */
+function localIso(d){const dt=(d instanceof Date)?d:new Date(d);return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0')}
 function dutyCertBlocked(eid,at){
   if(!rule('certRequired').on)return null;
   const t=at||new Date();
@@ -9339,7 +9338,7 @@ function dutyCertBlocked(eid,at){
     if(!c)return{type:ct,reason:'отсутствует'};
     let exp=c.expires?new Date(c.expires+'T00:00:00'):null;
     if(!exp&&c.issued&&ct.months){const i=new Date(c.issued+'T00:00:00');if(!isNaN(i.getTime())){i.setMonth(i.getMonth()+ct.months);exp=i}}
-    if(exp&&!isNaN(exp.getTime())&&exp<t)return{type:ct,reason:'просрочен с '+exp.toISOString().slice(0,10)};
+    if(exp&&!isNaN(exp.getTime())&&exp<t)return{type:ct,reason:'просрочен с '+localIso(exp)};
   }
   return null;
 }
@@ -9427,7 +9426,7 @@ function certEditor(eid){
         const is=b.querySelector('#ctIssued').value;
         if(is&&t.months&&!b.querySelector('#ctExpires').dataset.touched){
           const d=new Date(is+'T00:00:00');d.setMonth(d.getMonth()+t.months);
-          b.querySelector('#ctExpires').value=d.toISOString().slice(0,10);
+          b.querySelector('#ctExpires').value=localIso(d);
         }
       };
       b.querySelector('#ctType').onchange=recalc;
@@ -9500,7 +9499,7 @@ function seedCertsDemo(){
   wfmEnsure();
   const rnd=mulberry32(77001);
   const today=new Date();today.setHours(0,0,0,0);
-  const iso=d=>d.toISOString().slice(0,10);
+  const iso=d=>localIso(d);
   let n=0;
   state.employees.forEach((e,i)=>{
     if(empCerts(e.id).length)return;
@@ -9887,10 +9886,10 @@ function collectAlertsRaw(){
     let W=[];try{W=collectWarnings(yy,mm)||[]}catch(e){}
     const cov=W.filter(w=>w.tag==='покрытие');
     if(cov.length)A.push({sev:'crit',group:'Покрытие дежурств',icon:'🛡',count:cov.length,
-      text:`Дефицит дежурных: ${MUP[mm-1]} ${yy} — ${cov.length} подраздел.`,detail:cov.map(w=>esc(w.text)).join('; '),tab:'duty'});
+      text:`Дефицит дежурных: ${MUP[mm-1]} ${yy} — ${cov.length} подраздел.`,detail:cov.map(w=>w.text).join('; '),tab:'duty'});
     const crit=W.filter(w=>w.sev==='crit'&&w.tag!=='покрытие');
     if(crit.length)A.push({sev:'crit',group:'Нарушения норм',icon:'⛔',count:crit.length,
-      text:`Критические нарушения норм: ${MUP[mm-1]} ${yy} (${crit.length})`,detail:crit.slice(0,6).map(w=>esc(w.text)).join('; '),tab:'plan'});
+      text:`Критические нарушения норм: ${MUP[mm-1]} ${yy} (${crit.length})`,detail:crit.slice(0,6).map(w=>w.text).join('; '),tab:'plan'});
   });
   /* 5. допуски */
   try{
@@ -9954,7 +9953,7 @@ function renderAlerts(){
   let A=[];try{A=collectAlerts()}catch(e){console.warn(e)}
   box.innerHTML=A.length?A.map((a,i)=>`<div class="alrow ${a.sev}" data-algo="${i}">
       <span class="alic">${a.icon||'•'}</span>
-      <span class="altx"><b>${esc(a.text)}</b>${a.detail?`<div class="aldet">${a.detail}</div>`:''}
+      <span class="altx"><b>${esc(a.text)}</b>${a.detail?`<div class="aldet">${esc(a.detail)}</div>`:''}
         <div class="almeta">${esc(a.group)}</div></span>
       <span class="alcnt">${a.count}</span>
     </div>`).join('')

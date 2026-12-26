@@ -10,6 +10,17 @@ services:
       PT_USERS_FILE: /app/data/users.json
       PT_QUOTA: ${PT_QUOTA:-}
       PT_DIGEST_CRON: ${PT_DIGEST_CRON:-}
+      PT_ALLOWED_ORIGINS: ${PT_ALLOWED_ORIGINS:-}
+      PT_METRICS_TOKEN: ${PT_METRICS_TOKEN:-}
+      PT_TRUSTED_PROXY_IPS: ${PT_TRUSTED_PROXY_IPS:-}
+      PT_REQUIRE_TLS: ${PT_REQUIRE_TLS:-0}
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
   replica:
     build: .

@@ -24,6 +24,8 @@ ENV PT_PORT=8787 \
     PT_BACKUP_DIR=/app/data/backups
 # PT_DB=/app/data/canon.db и PT_CANON_KEY задаются через compose/.env;
 # OCR-ассеты для серверного распознавания — том/копия server/ocr (см. LAN-пак)
+RUN mkdir -p /app/data && chown -R node:node /app
+USER node
 EXPOSE 8787
 VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
