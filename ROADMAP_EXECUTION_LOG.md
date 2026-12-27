@@ -281,6 +281,11 @@ integ-353 падал при повторном прогоне (накоплен�
   PR #8: run #10 (`a4c874d`) **completed/success**; PR #9: runs #11 (`bcc82b6`), #12 (`dec81d6`),
   #13 (`a4bfa1c`) — все **completed/success**. То есть итог `ci-all.sh` подтверждён не только локально,
   но и на раннере (шаги: npm ci, Chromium, полный контур, security, resilience, чистота дерева).
+- **CI на `main` снова зелёный:** push-run #14 на `23ad8f7` — **completed/success**, тогда как
+  предыдущий push-run #9 на `22be86f` (мерж волны владельца) был **completed/failure**. Это
+  независимое подтверждение диагноза из §«Волна владельца»: красным `main` делала связка
+  «`server/make-user.mjs` требует PIN ≥ 6» + «`tests/integ-355.mjs` передаёт 4-значные PIN»,
+  и починил её именно влитый контур (6-значные фикстуры).
 - **PR #8 влит в `main`** коммитом `23ad8f7` («Audit fix 3.67 (#8)», squash, 13:31 UTC).
   Проверено: дерево `main` побайтово равно дереву `a4c874d` (`git diff --stat a4c874d origin/main` пуст),
   в `main` теперь есть `.github/workflows/nightly.yml`, `LICENSE`, `tests/{pin-legacy,attr-esc,quota-hour,
