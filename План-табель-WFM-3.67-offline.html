@@ -325,9 +325,7 @@ I.prototype.getWordFontAttributes=function(){var a=new Ai,b=this.WordFontAttribu
     {t:'pdfjsLib',u:['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
                     'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
                     'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js']},
-    {t:'XLSX',u:['https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js',
-                 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
-                 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js']},
+    {t:'XLSX',u:['https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js']},
     {t:'JSZip',u:['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
                   'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
                   'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js']},
@@ -3403,22 +3401,22 @@ async function sha256Hex(str){
     const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str));
     return Array.from(new Uint8Array(h)).map(b=>b.toString(16).padStart(2,'0')).join('');
   }
-  return jsSha256Hex(str);   /* R-04: фолбэк вместо некриптостойкого fbHash */
+  return jsSha256Hex(str);   /* R-04: фолбэк на собственную реализацию SHA-256 (всегда есть) */
 }
 /* R-07 (3.67): challenge-response WS-вход — сервер выдаёт одноразовый nonce,
    ответ привязан к нему; перехват ответа не даёт повторного входа (pass-the-hash закрыт). */
 async function crStoredKey(pinHash){return await sha256Hex('wfm-cr$'+pinHash)}
 async function crResponse(nonce,pinHash){return await sha256Hex(nonce+':'+await crStoredKey(pinHash))}
 let PT_CR_NONCE=null,PT_LAST_LOGIN=null;
-function fbHash(str){ /* резервный хэш, если WebCrypto недоступен (не криптостойкий — лучше, чем ничего) */
-  let h1=0x811c9dc5,h2=0x1000193;
-  for(let i=0;i<str.length;i++){const c=str.charCodeAt(i);h1=(h1^c)>>>0;h1=Math.imul(h1,16777619)>>>0;h2=(h2+c*(i+7))>>>0;h2=Math.imul(h2^(h2>>>15),2246822519)>>>0}
-  return (h1>>>0).toString(36)+'-'+(h2>>>0).toString(36);
-}
+/* CLI-10 (З-22): некриптографический fbHash и ветвь проверки PIN формата fb$ УДАЛЕНЫ.
+   Такой «хэш» — быстрый FNV-подобный свёрток строки 'planTabel$'+PIN без соли: он перебирается
+   за миллисекунды и не является аутентификатором, поэтому принимать его больше нельзя.
+   Устаревшее значение распознаётся отдельно и PIN предлагается установить заново. */
+const pinLegacyFmt=st=>String(st||'').startsWith('fb$');
 async function hashPin(pin){return 's2$'+await sha256Hex('planTabel$'+pin)}   /* R-04: всегда s2$ */
 async function verifyPin(stored,pin){
   if(!stored)return true;
-  if(String(stored).startsWith('fb$'))return stored===('fb$'+fbHash('planTabel$'+pin))||stored===await hashPin(pin);   /* легаси fb$ + миграция */
+  if(pinLegacyFmt(stored))return false;   /* CLI-10: fb$ не проверяется и не принимается */
   if(String(stored).startsWith('s2$'))return stored===await hashPin(pin);
   return String(stored)===String(pin);   /* легаси: PIN открытым текстом — при первом сохранении настроек заменим на хэш */
 }
@@ -9630,12 +9628,13 @@ function certStatus(eid,at){
     if(!exp&&c.issued&&ct.months){const i=new Date(c.issued+'T00:00:00');if(!isNaN(i.getTime())){i.setMonth(i.getMonth()+ct.months);exp=i}}
     if(!exp||isNaN(exp.getTime())){out.unknown.push({c,ct,days:null});return}
     const days=Math.round((exp-t)/864e5);
-    const item={c,ct,days,exp:exp.toISOString().slice(0,10)};
+    const item={c,ct,days,exp:localIso(exp)};
     if(days<0)out.expired.push(item);else if(days<=warn)out.soon.push(item);else out.ok.push(item);
   });
   return out;
 }
 /* отсутствуют ли ОБЯЗАТЕЛЬНЫЕ для дежурства допуски (не выданы вовсе или просрочены) */
+function localIso(d){const dt=(d instanceof Date)?d:new Date(d);return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0')}
 function dutyCertBlocked(eid,at){
   if(!rule('certRequired').on)return null;
   const t=at||new Date();
@@ -9645,7 +9644,7 @@ function dutyCertBlocked(eid,at){
     if(!c)return{type:ct,reason:'отсутствует'};
     let exp=c.expires?new Date(c.expires+'T00:00:00'):null;
     if(!exp&&c.issued&&ct.months){const i=new Date(c.issued+'T00:00:00');if(!isNaN(i.getTime())){i.setMonth(i.getMonth()+ct.months);exp=i}}
-    if(exp&&!isNaN(exp.getTime())&&exp<t)return{type:ct,reason:'просрочен с '+exp.toISOString().slice(0,10)};
+    if(exp&&!isNaN(exp.getTime())&&exp<t)return{type:ct,reason:'просрочен с '+localIso(exp)};
   }
   return null;
 }
@@ -9733,7 +9732,7 @@ function certEditor(eid){
         const is=b.querySelector('#ctIssued').value;
         if(is&&t.months&&!b.querySelector('#ctExpires').dataset.touched){
           const d=new Date(is+'T00:00:00');d.setMonth(d.getMonth()+t.months);
-          b.querySelector('#ctExpires').value=d.toISOString().slice(0,10);
+          b.querySelector('#ctExpires').value=localIso(d);
         }
       };
       b.querySelector('#ctType').onchange=recalc;
@@ -9806,7 +9805,7 @@ function seedCertsDemo(){
   wfmEnsure();
   const rnd=mulberry32(77001);
   const today=new Date();today.setHours(0,0,0,0);
-  const iso=d=>d.toISOString().slice(0,10);
+  const iso=d=>localIso(d);
   let n=0;
   state.employees.forEach((e,i)=>{
     if(empCerts(e.id).length)return;
@@ -10193,10 +10192,10 @@ function collectAlertsRaw(){
     let W=[];try{W=collectWarnings(yy,mm)||[]}catch(e){}
     const cov=W.filter(w=>w.tag==='покрытие');
     if(cov.length)A.push({sev:'crit',group:'Покрытие дежурств',icon:'🛡',count:cov.length,
-      text:`Дефицит дежурных: ${MUP[mm-1]} ${yy} — ${cov.length} подраздел.`,detail:cov.map(w=>esc(w.text)).join('; '),tab:'duty'});
+      text:`Дефицит дежурных: ${MUP[mm-1]} ${yy} — ${cov.length} подраздел.`,detail:cov.map(w=>w.text).join('; '),tab:'duty'});
     const crit=W.filter(w=>w.sev==='crit'&&w.tag!=='покрытие');
     if(crit.length)A.push({sev:'crit',group:'Нарушения норм',icon:'⛔',count:crit.length,
-      text:`Критические нарушения норм: ${MUP[mm-1]} ${yy} (${crit.length})`,detail:crit.slice(0,6).map(w=>esc(w.text)).join('; '),tab:'plan'});
+      text:`Критические нарушения норм: ${MUP[mm-1]} ${yy} (${crit.length})`,detail:crit.slice(0,6).map(w=>w.text).join('; '),tab:'plan'});
   });
   /* 5. допуски */
   try{
@@ -10260,7 +10259,7 @@ function renderAlerts(){
   let A=[];try{A=collectAlerts()}catch(e){console.warn(e)}
   box.innerHTML=A.length?A.map((a,i)=>`<div class="alrow ${a.sev}" data-algo="${i}">
       <span class="alic">${a.icon||'•'}</span>
-      <span class="altx"><b>${esc(a.text)}</b>${a.detail?`<div class="aldet">${a.detail}</div>`:''}
+      <span class="altx"><b>${esc(a.text)}</b>${a.detail?`<div class="aldet">${esc(a.detail)}</div>`:''}
         <div class="almeta">${esc(a.group)}</div></span>
       <span class="alcnt">${a.count}</span>
     </div>`).join('')
@@ -17595,7 +17594,7 @@ async function boot(){
     save,loadState,undo,redo,pushUndo,makeSnapshot,restoreSnapshot,exportJson,importJson,logAct,autoBackups,
     /* WFM 3.1 */
     exportJsonEnc,finishImport,validateStateObj,autoBackupData,gzCompress,gzDecompress,gzSupported,
-    encryptPayload,decryptPayload,cryptoReady,hashPin,verifyPin,tabelSheets,exportTabelDocx,reportDocx,
+    encryptPayload,decryptPayload,cryptoReady,hashPin,verifyPin,pinLegacyFmt,tabelSheets,exportTabelDocx,reportDocx,
     saveDocx,runSelfTest,togglePalette,maybeNotify,renderBackupNag,reportUiError,
     toast,toastUndo,initPinLock,initErrorHandlers,initMultiTabGuard,initOfflineWatch,openPalette,closePalette,markFileBackup,
     roleGet,roleSet,canEdit,canAdmin,guardRole,applyRoleUi,installRoleGuards,
@@ -18332,12 +18331,15 @@ function initOfflineWatch(){
 function initPinLock(){
   if(!state.settings||!state.settings.pin)return;
   try{if(sessionStorage.getItem('pt.pinOk')==='1')return}catch(e){}
+  const legacyFmt=pinLegacyFmt(state.settings.pin);   /* CLI-10: старый fb$ проверить нельзя */
   const ov=document.createElement('div');ov.id='pinLock';
   ov.style.cssText='position:fixed;inset:0;z-index:600;background:var(--bg);display:flex;align-items:center;justify-content:center';
   ov.innerHTML=`<div class="card" style="width:min(380px,92vw);text-align:center">
     <div style="font-size:34px">🔐</div>
-    <h3 style="margin:10px 0 4px">Доступ защищён PIN-кодом</h3>
-    <div class="hint" style="margin-bottom:14px">Код задан в «Справочники → Доступ и уведомления». Запрашивается один раз за сессию браузера.</div>
+    <h3 style="margin:10px 0 4px">${legacyFmt?'Требуется новый PIN-код':'Доступ защищён PIN-кодом'}</h3>
+    <div class="hint" style="margin-bottom:14px">${legacyFmt
+      ? 'Прежний PIN сохранён в устаревшем некриптографическом формате <code>fb$</code>, который удалён из приложения (CLI-10): проверить его нельзя. Задайте PIN заново — он сохранится как <code>s2$</code> (SHA-256).'
+      : 'Код задан в «Справочники → Доступ и уведомления». Запрашивается один раз за сессию браузера.'}</div>
     <input type="password" inputmode="numeric" class="inp" id="pinTry" maxlength="16" style="text-align:center;font-size:20px;letter-spacing:8px" autocomplete="off" aria-label="PIN-код">
     <div id="pinErr" class="hint" style="color:var(--red);min-height:18px;margin-top:6px"></div>
     <button class="btn" id="pinGo" style="width:100%;margin-top:6px">Войти</button>
@@ -18347,11 +18349,19 @@ function initPinLock(){
   const inp=$('pinTry'),err=$('pinErr');
   const tryPin=async()=>{
     if(Date.now()<lockUntil){err.textContent='Временная блокировка: ещё '+Math.ceil((lockUntil-Date.now())/1000)+' с';return}
+    if(legacyFmt){   /* CLI-10: старый формат unverifiable — принимаем введённый как новый PIN */
+      const v=inp.value;
+      if(!v||v.length<4){err.textContent='PIN слишком короткий (минимум 4 символа)';inp.focus();return}
+      try{state.settings.pin=await hashPin(v);save(true);
+        logAct('Доступ','PIN переустановлен: устаревший формат fb$ удалён (CLI-10)')}catch(e){}
+      try{sessionStorage.setItem('pt.pinOk','1')}catch(e){}
+      ov.remove();toast('Новый PIN установлен — доступ открыт','ok');return;
+    }
     let ok=false;
     try{ok=await verifyPin(state.settings.pin,inp.value)}catch(e){ok=false}
     if(ok){
       try{sessionStorage.setItem('pt.pinOk','1')}catch(e){}
-      const legacy=String(state.settings.pin).indexOf('s2$')!==0&&String(state.settings.pin).indexOf('fb$')!==0;
+      const legacy=String(state.settings.pin).indexOf('s2$')!==0;   /* CLI-10: формат fb$ больше не встречается */
       const pinVal=inp.value;
       ov.remove();toast('Доступ разрешён','ok');
       if(legacy){ /* легаси-PIN открытым текстом — сразу заменяем на хэш */
@@ -19902,8 +19912,7 @@ function vacOrderRows(y){
       return[r.id,e.tab||'',e.name,e.pos||'',r.from,r.to,daysBetween(r.from,r.to),r.status]});
 }
 async function vacOrderDigest(y){
-  const h=await sha256Hex(JSON.stringify({y,rows:vacOrderRows(y),org:state.org}));
-  return h||('fb$'+fbHash(JSON.stringify(vacOrderRows(y))));
+  return await sha256Hex(JSON.stringify({y,rows:vacOrderRows(y),org:state.org}));   /* CLI-10: fb$-фолбэк удалён, sha256Hex всегда даёт hex */
 }
 async function vacOrderSign(y){
   const o=vacOrderEnsure(y);

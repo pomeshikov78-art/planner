@@ -38,6 +38,14 @@ ok(names.includes('README-ЛВС.md'), 'zip: инструкция README-ЛВС.
 ok(readFileSync(path.join(dir, 'server/sync-server.mjs'), 'utf8') === readFileSync(path.join(ROOT, 'server/sync-server.mjs'), 'utf8'), 'zip: сервер идентичен текущему дереву');
 ok(readFileSync(path.join(dir, 'server/hour-key.mjs'), 'utf8') === readFileSync(path.join(ROOT, 'server/hour-key.mjs'), 'utf8'), 'zip: hour-key.mjs идентичен текущему дереву');
 
+/* распакованный пак в git (развёртывание с сетевого диска без zip) обязан нести актуальное
+   серверное окружение: иначе офлайн-установка получает старый systemd-unit и инсталлятор */
+const PACK = path.join(ROOT, 'WFM-3.35-LAN-pack');
+for (const f of ['sync-server.mjs', 'hour-key.mjs', 'make-user.mjs', 'install-service.sh', 'plan-tabel.service']) {
+  const a = path.join(PACK, 'server', f), b = path.join(ROOT, 'server', f);
+  ok(existsSync(a) && readFileSync(a, 'utf8') === readFileSync(b, 'utf8'), `пак в дереве: server/${f} синхронизирован с репозиторием`);
+}
+
 const PORT = 18877;
 const uf = path.join(dir, 'users.json');
 writeFileSync(uf, JSON.stringify({ users: [{ login: 'admin', pinHash: '', role: 'admin', emp: null, allow: [], deny: [], modsOff: [], blocked: false }] }));

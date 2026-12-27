@@ -34,6 +34,7 @@ const GENERATED = [
   [/^server\/plan-tabel-server-audit\.jsonl$/, 'рабочий файл сервера (.gitignore)'],
   [/^assets-cache\/$/, 'кэш ассетов fetch-assets (.gitignore)'],
   [/^dist\/$/, 'артефакты сборки (.gitignore)'],
+  [/^users\.json$/, 'учётные записи: создаёт make-user.mjs при развёртывании, хэши PIN в git не версионируются (.gitignore)'],
 ];
 /* Известные переносы: короткое имя → фактический путь. */
 const ALIASES = {

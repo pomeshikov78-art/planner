@@ -27,7 +27,10 @@ function walk(dir, base, out = []) {
 /* --sync: распакованный пак в дереве получает актуальный сервер (сборки текущей версии
    добавляются в zip из корня при упаковке — не дублируются в дереве) */
 if (process.argv.includes('--sync')) {
-  for (const f of ['sync-server.mjs', 'make-user.mjs', 'hour-key.mjs']) {
+  /* серверное окружение пака обязано совпадать с деревом: иначе офлайн-развёртывание
+     получает старый systemd-unit/инсталлятор без актуальных настроек (данные вне каталога
+     приложения, PT_HOST=127.0.0.1 за TLS-прокси, ProtectSystem=strict). */
+  for (const f of ['sync-server.mjs', 'make-user.mjs', 'hour-key.mjs', 'install-service.sh', 'plan-tabel.service']) {
     copyFileSync(path.join(ROOT, 'server', f), path.join(PACK, 'server', f));
     console.log('  ok · пак синхронизирован: server/' + f);
   }

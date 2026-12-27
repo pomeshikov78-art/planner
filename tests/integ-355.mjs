@@ -13,9 +13,10 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const USERS = path.join(DIR, 'users-355.json');
 const BRIGF = path.join(DIR, 'plan-tabel-brigades.json');
 [USERS, BRIGF].forEach(f => { if (existsSync(f)) rmSync(f) });
-execFileSync(process.execPath, ['server/make-user.mjs', 'adm', '1111', 'admin', USERS]);
-execFileSync(process.execPath, ['server/make-user.mjs', 'edt', '2222', 'editor', USERS]);
-execFileSync(process.execPath, ['server/make-user.mjs', 'vw', '3333', 'viewer', USERS]);
+/* PIN не короче 6 символов — политика make-user.mjs (NEW-03); раньше в фикстурах были 4-значные */
+execFileSync(process.execPath, ['server/make-user.mjs', 'adm', '111111', 'admin', USERS]);
+execFileSync(process.execPath, ['server/make-user.mjs', 'edt', '222222', 'editor', USERS]);
+execFileSync(process.execPath, ['server/make-user.mjs', 'vw', '333333', 'viewer', USERS]);
 
 const srv = spawn(process.execPath, ['server/sync-server.mjs'], {
   env: { ...process.env, PT_PORT: String(PORT), PT_USERS_FILE: USERS, PT_BRIG_QUOTA: 'editor:1' },
@@ -33,7 +34,7 @@ const login = async (l, p) => {
   const r = await fetch(BASE + '/api/v1/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: l, pin: p }) });
   const j = await r.json(); return j.token || null;
 };
-const tAdm = await login('adm', '1111'), tEdt = await login('edt', '2222'), tVw = await login('vw', '3333');
+const tAdm = await login('adm', '111111'), tEdt = await login('edt', '222222'), tVw = await login('vw', '333333');
 ok(!!tAdm && !!tEdt && !!tVw, 'логины admin/editor/viewer выдают токены');
 
 const putBrig = async (tok, items) => {

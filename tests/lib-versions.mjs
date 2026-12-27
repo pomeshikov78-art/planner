@@ -30,7 +30,7 @@ for (const f of files) {
     ok(!!m && !!embedded && m[1] === embedded[1], 'офлайн: версия в коде совпадает с маркером');
   } else {
     ok(/cdn\.sheetjs\.com\/xlsx-0\.20\.[2-9]|cdn\.sheetjs\.com\/xlsx-0\.2[1-9]/.test(s), 'онлайн: CDN SheetJS ≥ 0.20.2 (cdn.sheetjs.com)');
-    ok(!/sheetjs[^'"]*0\.18\.5/.test(s), 'онлайн: нет ссылок на уязвимый 0.18.5');
+    ok(!/(?:xlsx|sheetjs)[^'"\s]*?(?:0\.1[0-9]\.|0\.20\.[01]\b)/i.test(s), 'онлайн: нет ссылок на уязвимый SheetJS < 0.20.2 (включая 0.18.5)');
   }
   /* pdf.js: версия + митигация */
   const pv = s.match(/pdf\.js\/([\d.]+)\/pdf\.min\.js/) || s.match(/\/\*! pdf\.js ([\d.]+) \(внедрён\) \*\//);
