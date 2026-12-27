@@ -237,9 +237,11 @@ integ-353 падал при повторном прогоне (накоплен�
 - **`.github/workflows/nightly.yml` (З-26 / PERF-01) в опубликованную ветку НЕ включён:**
   fine-grained токен без области **Workflows** отклоняется GitHub при push файла в `.github/workflows/`
   («refusing to allow a Personal Access Token to create or update workflow … without `workflow` scope»).
-  Файл готов и лежит рядом с рабочей копией (`pending-nightly.yml`); будет добавлен отдельным коммитом
-  после включения токена Workflows: Read and write (или пуша обычным способом). До этого момента
-  `nightly.yml` не выполнялся ни разу — пункт З-26 остаётся «частично».
+  Копии файла: `/home/user/pending-nightly.yml` (3665 байт, 85 строк) и локальный тег
+  `pre-nofilter-HEAD` = `607541b` — тот же контент в дереве до вычищения пути. Будет добавлен
+  отдельным коммитом после включения токена **Workflows: Read and write** (или пуша обычным способом,
+  например из бандла). До этого момента `nightly.yml` не выполнялся ни разу — пункт З-26 остаётся
+  «частично»: файл написан и провалидирован, но ни в репозитории, ни в прогоне его нет.
 - PR через API не создан: тому же токену не хватает **Pull requests: Read and write** (ответ
   `403 Resource not accessible by personal access token`) и **Actions: Read and write**
   (ручной запуск `ci.yml` через `workflow_dispatch` тоже 403). Проверка диффов и чтение
