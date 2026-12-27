@@ -5,7 +5,7 @@
    Запуск: node tests/ops-rollback.mjs [file] */
 import { boot, mkOk } from './harness.mjs';
 
-const file = process.argv[2] || 'План-табель-WFM-3.67.html';
+const file = process.argv[2] || 'План-табель-WFM-3.68.html';
 const { APP, W, $, errors } = await boot(file);
 const { ok, section, report } = mkOk();
 

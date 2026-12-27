@@ -59,8 +59,8 @@ const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 
 if (argv.includes('--verify')) {
-  const onlinePath = arg('--online', 'План-табель-WFM-3.67.html');
-  const donorPath = arg('--donor', arg('--offline', 'План-табель-WFM-3.67-offline.html'));
+  const onlinePath = arg('--online', 'План-табель-WFM-3.68.html');
+  const donorPath = arg('--donor', arg('--offline', 'План-табель-WFM-3.68-offline.html'));
   const online = readFileSync(onlinePath, 'utf8');
   const donor = readFileSync(donorPath, 'utf8');
   const rebuilt = build(online, donor);

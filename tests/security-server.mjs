@@ -31,7 +31,7 @@ function startServer(extra = {}) {
     PT_CHAT_FILE: path.join(dir, 'chat.json'), PT_XCHG_FILE: path.join(dir, 'xchg.json'),
     PT_MAP_FILE: path.join(dir, 'map.json'), PT_BRIG_FILE: path.join(dir, 'brig.json'),
     PT_BUDGET_FILE: path.join(dir, 'budg.json'), PT_BACKUP_DIR: path.join(dir, 'backups'),
-    PT_FILE: path.resolve('План-табель-WFM-3.67.html'),
+    PT_FILE: path.resolve('План-табель-WFM-3.68.html'),
     PT_SSO_HEADER: 'x-forwarded-user', PT_BODY_MAX_MB: '2', ...extra };
   const p = spawn(process.execPath, ['server/sync-server.mjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = ''; p.stdout.on('data', () => {}); p.stderr.on('data', d => err += d);
@@ -173,7 +173,7 @@ const env2 = { ...process.env, PT_PORT: String(PORT2), PT_HOST: '127.0.0.1', PT_
   PT_CANON: path.join(dir2, 'canon.json'), PT_HIST_DIR: path.join(dir2, 'hist'), PT_AUDIT: path.join(dir2, 'a.jsonl'),
   PT_SIG_FILE: path.join(dir2, 's.json'), PT_CHAT_FILE: path.join(dir2, 'c.json'), PT_XCHG_FILE: path.join(dir2, 'x.json'),
   PT_MAP_FILE: path.join(dir2, 'm.json'), PT_BRIG_FILE: path.join(dir2, 'b.json'), PT_BUDGET_FILE: path.join(dir2, 'bu.json'),
-  PT_BACKUP_DIR: path.join(dir2, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.67.html'),
+  PT_BACKUP_DIR: path.join(dir2, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.68.html'),
   PT_METRICS_TOKEN: 'mtok', PT_SSO_HEADER: 'x-forwarded-user', PT_SSO_SECRET: 'sso-secret' };
 const srv2 = spawn(process.execPath, ['server/sync-server.mjs'], { env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
 srv2.stdout.on('data', () => {}); srv2.stderr.on('data', () => {});
