@@ -49,6 +49,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
+import {hourKey} from './hour-key.mjs';
 
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 const ROOT=path.resolve(__dirname,'..');
@@ -267,7 +268,8 @@ const QUOTAS={};   /* role -> лимит в сутки */
 const BRIG_QUOTAS={};
 (E('PT_BRIG_QUOTA')||'').split(',').forEach(p=>{const[k,v]=p.split(':');if(k&&+v>0)BRIG_QUOTAS[k.trim()]=+v});
 const BRIG_QUOTA_USED={};
-const brigHourKey=()=>Math.floor(now()/3600000);
+/* SRV-25: ключ часовой квоты — локальный час (полночь по местному времени), не UTC */
+const brigHourKey=()=>hourKey(new Date(now()));
 function brigQuotaLeft(role){
   const q=BRIG_QUOTAS[role||''];if(!q)return Infinity;
   const used=BRIG_QUOTA_USED[(role||'')+':'+brigHourKey()]||0;

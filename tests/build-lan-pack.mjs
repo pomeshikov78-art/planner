@@ -27,7 +27,7 @@ function walk(dir, base, out = []) {
 /* --sync: распакованный пак в дереве получает актуальный сервер (сборки текущей версии
    добавляются в zip из корня при упаковке — не дублируются в дереве) */
 if (process.argv.includes('--sync')) {
-  for (const f of ['sync-server.mjs', 'make-user.mjs']) {
+  for (const f of ['sync-server.mjs', 'make-user.mjs', 'hour-key.mjs']) {
     copyFileSync(path.join(ROOT, 'server', f), path.join(PACK, 'server', f));
     console.log('  ok · пак синхронизирован: server/' + f);
   }
@@ -37,7 +37,7 @@ const zip = new JSZip();
 let n = 0;
 const add = (abs, rel) => { zip.file(rel, readFileSync(abs)); n++; };
 /* сервер из текущего дерева (не из пака) */
-for (const f of ['sync-server.mjs', 'make-user.mjs', 'plan-tabel.service', 'install-service.sh']) {
+for (const f of ['sync-server.mjs', 'make-user.mjs', 'hour-key.mjs', 'plan-tabel.service', 'install-service.sh']) {
   const src = existsSync(path.join(ROOT, 'server', f)) ? path.join(ROOT, 'server', f) : path.join(PACK, 'server', f);
   add(src, 'server/' + f);
 }
