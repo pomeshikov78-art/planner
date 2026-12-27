@@ -274,6 +274,28 @@ integ-353 падал при повторном прогоне (накоплен�
   `install-service.sh` — это следствие З-22 (серверный фолбэк тоже удалён, сборщик pack
   теперь включает unit и оба скрипта).
 
+## PR и прогоны GitHub (2026-12-27, после выдачи токена)
+- Владелец открыл PR **в браузере** (у токена по-прежнему нет области Pull requests):
+  **#8** `audit-fix-3.67 → main` и **#9** `audit-fix-3.68 → main`.
+- **GitHub CI впервые выполнился по нашим веткам и зелёный:** check-run `test` —
+  PR #8: run #10 (`a4c874d`) **completed/success**; PR #9: runs #11 (`bcc82b6`), #12 (`dec81d6`),
+  #13 (`a4bfa1c`) — все **completed/success**. То есть итог `ci-all.sh` подтверждён не только локально,
+  но и на раннере (шаги: npm ci, Chromium, полный контур, security, resilience, чистота дерева).
+- **PR #8 влит в `main`** коммитом `23ad8f7` («Audit fix 3.67 (#8)», squash, 13:31 UTC).
+  Проверено: дерево `main` побайтово равно дереву `a4c874d` (`git diff --stat a4c874d origin/main` пуст),
+  в `main` теперь есть `.github/workflows/nightly.yml`, `LICENSE`, `tests/{pin-legacy,attr-esc,quota-hour,
+  calendar-ref,ops-rollback}.mjs`, `server/hour-key.mjs`.
+- После мержа PR #9 стал `mergeable: false (dirty)` — текстуальные конфликты в 8 файлах, потому что
+  squash PR #8 заново создал те же правки относительно базы `22be86f`. Разрешено слиянием
+  `origin/main` в ветку с **`-X ours`** (коммит `85f42a7`): `git diff a4bfa1c..85f42a7` **пуст**,
+  то есть содержимое не изменилось, записано только родство; PR #9 снова `mergeable: true`.
+  Первая попытка через `git checkout --theirs` ошибочно откатывала 8 файлов к состоянию 3.67
+  (12 вставок / 88 удалений относительно head) — результат сброшен (`git reset --hard a4bfa1c`)
+  и переделан; оставленный после ошибки коммит `9ed8e54` в ветку не запушен.
+- Тег **`v3.68-audit-1`** (annotated, объект `8c220776`) указывает на `a4bfa1c` — тот самый коммит,
+  на котором CI дал success (#13). После мержа PR #9 тег стоит переставить на коммит `main`
+  (`DELETE /git/refs/tags/v3.68-audit-1` + `POST /git/refs` — права есть, проверено 201/204).
+
 ## Публикация релиза 3.68 (2026-12-27)
 - Новый токен (передан пользователем) валиден: логин `pomeshikov78-art`, id 343808938, права
   admin/maintain/push/triage/pull. **Область Workflows появилась** — `nightly.yml` (3665 байт)
