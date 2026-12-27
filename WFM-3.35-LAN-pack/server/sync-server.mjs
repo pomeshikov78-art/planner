@@ -49,6 +49,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
+import {hourKey} from './hour-key.mjs';
 
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 const ROOT=path.resolve(__dirname,'..');
@@ -192,7 +193,12 @@ const hashPin=pin=>'s2$'+sha256('planTabel$'+pin);
    Хранится ТОЛЬКО s3$N$salt$scrypt(s2$,salt,N,r=8,p=1,32Б). Бессольный crv удалён,
    т.к. допускал оффлайн-перебор PIN и pass-the-hash (см. отчёт аудита NEW-02).
    Для передачи учётных данных по сети обязательно использовать TLS (nginx/caddy). */
-const SCRYPT_N=+(E('PT_SCRYPT_N')||16384);
+/* SEC-01 (аудит 3.67): параметр N хранимого хэша ограничен (DoS-защита при модификации
+   users.json/восстановлении из копии): только степень двойки в [PT_SCRYPT_MIN_N, PT_SCRYPT_MAX_N];
+   соль/хэш — строгий hex-формат. Вне диапазона — отказ без вычисления. */
+const SCRYPT_MIN_N=+(E('PT_SCRYPT_MIN_N')||1024), SCRYPT_MAX_N=+(E('PT_SCRYPT_MAX_N')||32768);
+const SCRYPT_N=Math.min(SCRYPT_MAX_N,Math.max(SCRYPT_MIN_N,+(E('PT_SCRYPT_N')||16384)));
+const SCRYPT_OK=N=>Number.isInteger(N)&&N>=SCRYPT_MIN_N&&N<=SCRYPT_MAX_N&&(N&(N-1))===0;
 const REQUIRE_TLS=E('PT_REQUIRE_TLS')==='1';
 const TRUSTED_PROXY_IPS=new Set((E('PT_TRUSTED_PROXY_IPS')||'').split(',').map(s=>s.trim()).filter(Boolean));
 const normIp=ip=>String(ip||'').replace(/^::ffff:/,'');
@@ -215,7 +221,9 @@ function isTlsReq(reqOrSock){
   return false;
 }
 const hashPinS3=h=>{const salt=randomBytes(16).toString('hex');return 's3$'+SCRYPT_N+'$'+salt+'$'+scryptSync(h,salt,32,{N:SCRYPT_N,r:8,p:1}).toString('hex')};
-function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;const N=+p[1]||16384;
+function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;
+  const N=+p[1];if(!SCRYPT_OK(N))return false;
+  if(!/^[0-9a-f]{32}$/i.test(p[2])||!/^[0-9a-f]{64}$/i.test(p[3]))return false;
   try{const calc=scryptSync(h,p[2],32,{N,r:8,p:1});const ref=Buffer.from(p[3],'hex');return calc.length===ref.length&&timingSafeEqual(calc,ref)}catch(e){return false}}
 function pinVerify(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
   const st=String((usr&&usr.pinHash)||'');if(st.startsWith('s3$'))return s3Verify(h,st);
@@ -348,7 +356,8 @@ const QUOTAS={};   /* role -> лимит в сутки */
 const BRIG_QUOTAS={};
 (E('PT_BRIG_QUOTA')||'').split(',').forEach(p=>{const[k,v]=p.split(':');if(k&&+v>0)BRIG_QUOTAS[k.trim()]=+v});
 const BRIG_QUOTA_USED={};
-const brigHourKey=()=>Math.floor(now()/3600000);
+/* SRV-25: ключ часовой квоты — локальный час (полночь по местному времени), не UTC */
+const brigHourKey=()=>hourKey(new Date(now()));
 function brigQuotaLeft(role){
   const q=BRIG_QUOTAS[role||''];if(!q)return Infinity;
   const used=BRIG_QUOTA_USED[(role||'')+':'+brigHourKey()]||0;

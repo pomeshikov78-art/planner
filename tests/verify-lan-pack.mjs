@@ -27,6 +27,7 @@ for (const [rel, entry] of Object.entries(zip.files)) {
   writeFileSync(p, await entry.async('nodebuffer'));
 }
 ok(names.some(n => n === 'server/sync-server.mjs'), 'zip: server/sync-server.mjs');
+ok(names.some(n => n === 'server/hour-key.mjs'), 'zip: server/hour-key.mjs (SRV-25)');
 ok(names.some(n => n.startsWith('server/ocr/tessdata/')), 'zip: OCR-модели tessdata');
 ok(names.some(n => n.startsWith('node_modules/ws/')), 'zip: runtime ws (npm на цели не нужен)');
 ok(names.some(n => n.startsWith('node_modules/tesseract.js/')), 'zip: runtime tesseract.js');
@@ -35,6 +36,15 @@ ok(names.includes('Dockerfile') && names.includes('docker-compose.yml'), 'zip: D
 ok(names.includes('README-ЛВС.md'), 'zip: инструкция README-ЛВС.md');
 /* сервер пака должен совпадать с текущим деревом */
 ok(readFileSync(path.join(dir, 'server/sync-server.mjs'), 'utf8') === readFileSync(path.join(ROOT, 'server/sync-server.mjs'), 'utf8'), 'zip: сервер идентичен текущему дереву');
+ok(readFileSync(path.join(dir, 'server/hour-key.mjs'), 'utf8') === readFileSync(path.join(ROOT, 'server/hour-key.mjs'), 'utf8'), 'zip: hour-key.mjs идентичен текущему дереву');
+
+/* распакованный пак в git (развёртывание с сетевого диска без zip) обязан нести актуальное
+   серверное окружение: иначе офлайн-установка получает старый systemd-unit и инсталлятор */
+const PACK = path.join(ROOT, 'WFM-3.35-LAN-pack');
+for (const f of ['sync-server.mjs', 'hour-key.mjs', 'make-user.mjs', 'install-service.sh', 'plan-tabel.service']) {
+  const a = path.join(PACK, 'server', f), b = path.join(ROOT, 'server', f);
+  ok(existsSync(a) && readFileSync(a, 'utf8') === readFileSync(b, 'utf8'), `пак в дереве: server/${f} синхронизирован с репозиторием`);
+}
 
 const PORT = 18877;
 const uf = path.join(dir, 'users.json');

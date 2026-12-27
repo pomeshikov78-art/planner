@@ -1,6 +1,8 @@
-/* WFM 3.67 · smoke — R-07 challenge-response WS-вход (клиент).
+/* WFM 3.67 · smoke — клиентский контур PIN/WS-входа.
    Живой протокол против локального WS-сервера в jsdom: challenge → CR-ответ → auth;
-   need-legacy → автоматический легаси-повтор. Запуск: node tests/smoke-367.mjs [file] */
+   need-legacy → автоматический легаси-повтор. CR-хелперы клиента сохраняются как фолбэк
+   для старых серверов: сервер 3.67+ (NEW-02) authChallenge не рассылает и crv не хранит —
+   это проверяется статически ниже. Запуск: node tests/smoke-367.mjs [file] */
 import { boot, mkOk } from './harness.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -16,10 +18,15 @@ section('Версия и загрузка');
 ok(APP.ver === '3.67', 'версия 3.67');
 ok(errors.length === 0, 'нет рантайм-ошибок при загрузке' + (errors.length ? ': ' + errors.slice(0, 2).join('|') : ''));
 
-section('R-07: helpers challenge-response');
+section('R-07: helpers challenge-response (клиентский фолбэк для старых серверов)');
 ok(typeof W.crStoredKey === 'function' && typeof W.crResponse === 'function', 'crStoredKey/crResponse экспортированы');
 const ph = s2('editor123');
-ok(await W.crStoredKey(ph) === sha256('wfm-cr$' + ph), 'crStoredKey = SHA256("wfm-cr$"+s2$) — совпадает с серверным crvOf');
+ok(await W.crStoredKey(ph) === sha256('wfm-cr$' + ph), 'crStoredKey = SHA256("wfm-cr$"+s2$) — формула клиента сохранена');
+/* NEW-02 (волна владельца): сервер больше не рассылает authChallenge и не принимает crv.
+   Клиентские helpers остаются только для совместимости со старыми серверами. */
+const SRV = readFileSync(new URL('../server/sync-server.mjs', import.meta.url), 'utf8');
+ok(!/type:\s*'authChallenge'/.test(SRV) && !/crvOf/.test(SRV),
+  'сервер не рассылает authChallenge и не хранит crv (crv удалён, NEW-02)');
 const nonce = 'a'.repeat(32);
 ok(await W.crResponse(nonce, ph) === sha256(nonce + ':' + sha256('wfm-cr$' + ph)), 'crResponse = SHA256(nonce+":"+StoredKey)');
 /* http-контекст ЛВС: без crypto.subtle работает JS-фолбэк */

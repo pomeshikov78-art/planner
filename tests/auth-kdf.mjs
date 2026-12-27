@@ -126,5 +126,36 @@ try {
   await sleep(250);
 }
 
+/* 16. SEC-01: ограничение N и формата в s3Verify (DoS-защита при модификации users.json) */
+{
+  const PORT4 = 18893;
+  const dir4 = mkdtempSync(path.join(tmpdir(), 'wfm-kdf-sec-'));
+  const uf4 = path.join(dir4, 'users.json');
+  const salt = 'a'.repeat(32), ref = 'b'.repeat(64);
+  writeFileSync(uf4, JSON.stringify({ users: [
+    { login: 'dave', pinHash: `s3$1073741824$${salt}$${ref}`, role: 'editor', emp: null, allow: [], deny: [], modsOff: [], blocked: false },
+    { login: 'erin', pinHash: `s3$1000$${salt}$${ref}`, role: 'editor', emp: null, allow: [], deny: [], modsOff: [], blocked: false },
+    { login: 'frank', pinHash: `s3$16384$${'c'.repeat(31)}$$ref`, role: 'editor', emp: null, allow: [], deny: [], modsOff: [], blocked: false },
+  ] }));
+  const env4 = { ...env, PT_PORT: String(PORT4), PT_USERS_FILE: uf4,
+    PT_CANON: path.join(dir4, 'canon.json'), PT_HIST_DIR: path.join(dir4, 'hist'), PT_AUDIT: path.join(dir4, 'a.jsonl'),
+    PT_SIG_FILE: path.join(dir4, 's.json'), PT_CHAT_FILE: path.join(dir4, 'c.json'), PT_XCHG_FILE: path.join(dir4, 'x.json'),
+    PT_MAP_FILE: path.join(dir4, 'm.json'), PT_BRIG_FILE: path.join(dir4, 'b.json'), PT_BUDGET_FILE: path.join(dir4, 'bu.json'),
+    PT_BACKUP_DIR: path.join(dir4, 'bk') };
+  const srv4 = spawn(process.execPath, ['server/sync-server.mjs'], { cwd: ROOT, env: env4, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv4.stdout.on('data', () => {}); srv4.stderr.on('data', () => {});
+  let up4 = false; for (let i = 0; i < 80; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT4}/health`)).ok) { up4 = true; break; } } catch (e) {} await sleep(150); }
+  const rest4 = async login => { const t0 = Date.now(); const r = await fetch(`http://127.0.0.1:${PORT4}/api/v1/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login, pin: 'whatever1' }) }); return { status: r.status, ms: Date.now() - t0 }; };
+  try {
+    ok(up4, 'SEC-01: сервер поднялся');
+    const d = await rest4('dave');
+    ok(d.status === 401 && d.ms < 2000, `SEC-01: N=2^30 отклоняется без тяжёлого scrypt (401 за ${d.ms} мс)`);
+    const e = await rest4('erin');
+    ok(e.status === 401 && e.ms < 2000, `SEC-01: недопустимый N=1000 (не степень двойки) отклонён (401 за ${e.ms} мс)`);
+    const f = await rest4('frank');
+    ok(f.status === 401 && f.ms < 2000, `SEC-01: соль неверной длины отклонена (401 за ${f.ms} мс)`);
+  } finally { srv4.kill('SIGTERM'); await sleep(300); try { srv4.kill('SIGKILL'); } catch (e) {} }
+}
+
 console.log(`\n===== auth-kdf: ${fail ? 'FAIL' : 'PASS'} ${pass} · FAIL ${fail} =====`);
 process.exit(fail ? 1 : 0);
