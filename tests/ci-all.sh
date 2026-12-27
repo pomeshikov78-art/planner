@@ -75,9 +75,17 @@ run node tests/attr-esc.mjs План-табель-WFM-3.67-offline.html
 run node tests/smoke-367.mjs План-табель-WFM-3.67.html
 run node tests/smoke-367.mjs План-табель-WFM-3.67-offline.html
 run node tests/e2e-cr-auth.mjs
+echo "--- 3.68: контур аудита (З-01…З-26) на финальных сборках ---"
+run node tests/smoke-368.mjs План-табель-WFM-3.68.html
+run node tests/smoke-368.mjs План-табель-WFM-3.68-offline.html
+run node tests/pin-legacy.mjs План-табель-WFM-3.68.html
+run node tests/pin-legacy.mjs План-табель-WFM-3.68-offline.html
+run node tests/attr-esc.mjs План-табель-WFM-3.68.html
+run node tests/attr-esc.mjs План-табель-WFM-3.68-offline.html
+run node tests/calendar-ref.mjs План-табель-WFM-3.68.html
 # TST-04/R-14/TST-02R: честный итог по числу отказов (контур не обрывается на первом падении)
 if [ "$FAILS" -eq 0 ]; then
-  echo "CI-ALL: PASS (0 failures) — 3.36–3.67: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack, lib-versions/poc-pdf, auth-kdf/pin-legacy/ops-rollback/calendar-ref/quota-hour/attr-esc/smoke-367/e2e-cr-auth"
+  echo "CI-ALL: PASS (0 failures) — 3.36–3.68: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack, lib-versions/poc-pdf, auth-kdf/pin-legacy/ops-rollback/calendar-ref/quota-hour/attr-esc/smoke-367/smoke-368/e2e-cr-auth"
 else
   echo "CI-ALL: FAIL ($FAILS suite(s) failed)"
 fi

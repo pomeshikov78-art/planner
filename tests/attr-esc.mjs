@@ -5,7 +5,7 @@
    Запуск: node tests/attr-esc.mjs [файл] */
 import { boot, mkOk } from './harness.mjs';
 
-const FILE = process.argv[2] || 'План-табель-WFM-3.67.html';
+const FILE = process.argv[2] || 'План-табель-WFM-3.68.html';
 const { ok, section, report } = mkOk();
 const { APP, W, errors } = await boot(FILE);
 const doc = W.document;

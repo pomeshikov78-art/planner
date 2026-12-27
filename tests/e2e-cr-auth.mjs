@@ -27,7 +27,7 @@ const env = { ...process.env, PT_PORT: String(PORT), PT_HOST: '0.0.0.0', PT_USER
   PT_CANON: path.join(dir, 'canon.json'), PT_HIST_DIR: path.join(dir, 'hist'), PT_AUDIT: auditFile,
   PT_SIG_FILE: path.join(dir, 's.json'), PT_CHAT_FILE: path.join(dir, 'c.json'), PT_XCHG_FILE: path.join(dir, 'x.json'),
   PT_MAP_FILE: path.join(dir, 'm.json'), PT_BRIG_FILE: path.join(dir, 'b.json'), PT_BUDGET_FILE: path.join(dir, 'bu.json'),
-  PT_BACKUP_DIR: path.join(dir, 'bk'), PT_FILE: path.join(ROOT, 'План-табель-WFM-3.67.html') };
+  PT_BACKUP_DIR: path.join(dir, 'bk'), PT_FILE: path.join(ROOT, 'План-табель-WFM-3.68.html') };
 const srv = spawn(process.execPath, ['server/sync-server.mjs'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 srv.stdout.on('data', () => {}); srv.stderr.on('data', () => {});
 let up = false; for (let i = 0; i < 80; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/health`)).ok) { up = true; break; } } catch (e) {} await sleep(150); }

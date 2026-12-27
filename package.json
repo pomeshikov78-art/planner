@@ -1,6 +1,6 @@
 {
   "name": "wfm",
-  "version": "3.67.0",
+  "version": "3.68.0",
   "main": "index.js",
   "scripts": {
     "test": "bash tests/ci-all.sh",
@@ -15,7 +15,7 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "План-табель служебной деятельности · WFM 3.67 — защищённый вход (R-07): солевой scrypt-KDF s3$ с автомиграцией, challenge-response WS-вход с ротацией nonce; поверх контура исправлений аудита 3.66",
+  "description": "План-табель служебной деятельности · WFM 3.68 — контур исправлений аудита (З-01…З-26): отказ от легаси-хэша PIN в клиенте, экранирование data-*, локальная часовая квота, границы scrypt и строгий PT_CANON_KEY, полоса ДИ, ops-rollback, ws ^8.23.4 / jsdom ^29.1.1, тяжёлые прогоны в nightly.yml; поверх релиза 3.67 (защищённый вход R-07: солёный scrypt-KDF s3$)",
   "dependencies": {
     "jsdom": "^29.1.1",
     "jszip": "^3.10.2",
