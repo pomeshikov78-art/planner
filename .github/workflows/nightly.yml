@@ -1,0 +1,85 @@
+name: Nightly · нагрузка и рендер
+
+# PERF-01 (З-26): нагрузочный и рендер-контуры не входят в CI на каждый push/PR —
+# они тяжёлые и чувствительны к шуму раннера. Поэтому выполняются по расписанию
+# (и вручную через workflow_dispatch) с порогами, зашитыми в самих тестах:
+#   tests/load-clients.mjs  — доставка всем клиентам без потерь; p95 fan-out < 3000 мс (PT_LOAD_N, PT_LOAD_BATCHES);
+#   tests/render-profile.mjs — refreshAll < 8000 мс при N = PT_RENDER_N (по умолчанию 100,300,500).
+# Логи прогонов сохраняются артефактом nightly-reports и выгружаются даже при падении порогов.
+on:
+  schedule:
+    - cron: '17 3 * * *'   # ежедневно 03:17 UTC — вне рабочих часов
+  workflow_dispatch:
+    inputs:
+      clients:
+        description: 'Число WS-клиентов (по умолчанию 200; план — 500 при стабильности)'
+        required: false
+        default: '200'
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HOME: /tmp
+      REPORT_DIR: nightly-reports
+    # pipefail обязателен: иначе код возврата теста теряется в конвейере с tee
+    # и падение порога (p95/refreshAll) не пометит прогон красным.
+    defaults:
+      run:
+        shell: 'bash -e -o pipefail {0}'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium (playwright-core)
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Нагрузка WS-рассылки (load-clients)
+        run: |
+          mkdir -p "$REPORT_DIR"
+          PT_LOAD_N=${{ github.event.inputs.clients || '200' }} PT_LOAD_BATCHES=20 \
+            node tests/load-clients.mjs 2>&1 | tee "$REPORT_DIR/load-clients.log"
+
+      - name: Профиль рендера в реальном Chromium (render-profile)
+        run: |
+          mkdir -p "$REPORT_DIR"
+          node tests/render-profile.mjs 2>&1 | tee "$REPORT_DIR/render-profile.log"
+
+      - name: Полный контур (контроль свежести дерева)
+        if: always()
+        run: |
+          mkdir -p "$REPORT_DIR"
+          bash tests/ci-all.sh 2>&1 | tee "$REPORT_DIR/ci-all.log"
+
+      - name: Сводка прогонов
+        if: always()
+        run: |
+          {
+            echo "# Nightly ${{ github.run_id }} (${{ github.event_name }})"
+            echo "- коммит: \`${{ github.sha }}\` · ветка: \`${{ github.ref_name }}\`"
+            echo "- клиенты нагрузки: ${{ github.event.inputs.clients || '200' }}"
+            echo
+            for f in load-clients render-profile ci-all; do
+              echo "## $f"
+              grep -E "=====|PASS|FAIL|p50=|·" "$REPORT_DIR/$f.log" 2>/dev/null | tail -12 || echo "(лога нет)"
+              echo
+            done
+          } > "$REPORT_DIR/SUMMARY.md"
+          cat "$REPORT_DIR/SUMMARY.md"
+
+      - name: Сохранить отчёты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-reports-${{ github.run_number }}
+          path: nightly-reports/
+          retention-days: 30
+          if-no-files-found: warn
