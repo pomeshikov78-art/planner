@@ -292,13 +292,15 @@ integ-353 падал при повторном прогоне (накоплен�
   `git status --porcelain` после прогона — пусто. Новые прогоны: `smoke-368` 31×2, `pin-legacy` 27×2,
   `attr-esc` 12×2, `calendar-ref` 134 на сборке 3.68; регрессии 3.67 (`pin-legacy` 27×2, `attr-esc` 12×2,
   `smoke-367` 21×2) сохранены и зелёные.
-- **Бандл:** `/home/user/audit-fix-3.68.bundle` (141 КБ, ref `refs/heads/audit-fix-3.68` = `bcc82b6`).
+- **Бандл:** `/home/user/audit-fix-3.68.bundle` — ref `refs/heads/audit-fix-3.68` (пересобирается командой
+  `git bundle create /home/user/audit-fix-3.68.bundle origin/main..audit-fix-3.68`, снимок ~141 КБ).
   Проверено получательским путём: клон `main` + `git fetch <bundle> refs/heads/audit-fix-3.68:…` → FETCH OK,
   `app.html` и `План-табель-WFM-3.68-offline.html` побайтово совпадают с рабочим деревом,
   `.github/workflows/` содержит `ci.yml` и `nightly.yml`. Бандл **требует** наличия в получателе
   коммитов `22be86f` и `f38189a` (это нормальные предусловия `git bundle`, дельты идут от объектов `main`;
   изолированный клон «в пустом каталоге» его не примет).
-- **Тег `v3.68-audit-1`** поставлен на `bcc82b6` (annotated). Если PR будет влит squash-коммитом
+- **Тег `v3.68-audit-1`** (annotated) ставится на вершину ветки после последних журнал-коммитов —
+  фактический коммит тега: `git ls-remote --tags origin | grep v3.68-audit-1`. Если PR будет влит squash-коммитом
   (как PR #7 → `22be86f`), тег стоит переставить на коммит `main` — это одна операция
   (`DELETE /git/refs/tags/v3.68-audit-1` + `POST /git/refs`), права на неё у токена есть (проверено 201/204).
 
