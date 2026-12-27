@@ -107,7 +107,9 @@
   либо клиент работает с проксированным origin (WS того же origin).
 - **Docker/CI**: сервер не требует сборки — образ = node:20-alpine + каталог репозитория;
   `systemd`-unit (`server/install-service.sh`) покрывает bare-metal, Dockerfile тривиален
-  (COPY + CMD node server/sync-server.mjs), CI = прогон 8 тестовых наборов из раздела ниже.
+  (COPY + CMD node server/sync-server.mjs), CI = `bash tests/ci-all.sh` — 57 прогонов тестовых наборов
+  (клиентский поезд 3.36–3.67 онлайн/офлайн, серверные интеги, security/resilience/e2e, doc-refs,
+  билдеры и верификация LAN-пака, auth-kdf/pin-legacy/ops-rollback/calendar-ref/quota-hour/attr-esc).
 - **Прямые коннекторы 1С/СКУД**: обмен файлами уже поддерживается (XLSX/CSV/XML, пресет «1С:ЗУП»,
   план-факт из выгрузок СКУД); REST `/api/v1` (3.30) — точка подключения постоянных интеграций.
 
