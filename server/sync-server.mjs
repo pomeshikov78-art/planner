@@ -143,11 +143,17 @@ const hashPin=pin=>'s2$'+sha256('planTabel$'+pin);
 /* ===== R-07 (3.67): salted-KDF s3$ + challenge-response WS-вход =====
    s3$N$salt$scrypt(s2$-хэш,salt,N,r=8,p=1,32Б); crv=SHA256('wfm-cr$'+s2$) — StoredKey
    для challenge-response. Клиентский секрет остаётся s2$ (SHA-256 доступен и по http). */
-const SCRYPT_N=+(E('PT_SCRYPT_N')||16384);
+/* SEC-01: параметр N хранимого хэша ограничен (DoS-защита при модификации users.json/восстановлении
+   из копии): только степень двойки в [PT_SCRYPT_MIN_N, PT_SCRYPT_MAX_N]; соль/хэш — строгий hex-формат. */
+const SCRYPT_MIN_N=+(E('PT_SCRYPT_MIN_N')||1024), SCRYPT_MAX_N=+(E('PT_SCRYPT_MAX_N')||32768);
+const SCRYPT_N=Math.min(SCRYPT_MAX_N,Math.max(SCRYPT_MIN_N,+(E('PT_SCRYPT_N')||16384)));
+const SCRYPT_OK=N=>Number.isInteger(N)&&N>=SCRYPT_MIN_N&&N<=SCRYPT_MAX_N&&(N&(N-1))===0;
 const CR_TTL=+(E('PT_CR_TTL_S')||120)*1000;
 const hashPinS3=h=>{const salt=randomBytes(16).toString('hex');return 's3$'+SCRYPT_N+'$'+salt+'$'+scryptSync(h,salt,32,{N:SCRYPT_N,r:8,p:1}).toString('hex')};
 const crvOf=h=>sha256('wfm-cr$'+h);
-function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;const N=+p[1]||16384;
+function s3Verify(h,st){const p=String(st).split('$');if(p.length!==4||p[0]!=='s3')return false;
+  const N=+p[1];if(!SCRYPT_OK(N))return false;
+  if(!/^[0-9a-f]{32}$/i.test(p[2])||!/^[0-9a-f]{64}$/i.test(p[3]))return false;
   try{const calc=scryptSync(h,p[2],32,{N,r:8,p:1});const ref=Buffer.from(p[3],'hex');return calc.length===ref.length&&timingSafeEqual(calc,ref)}catch(e){return false}}
 function pinVerify(usr,presented){const h=String(presented).startsWith('s2$')?String(presented):hashPin(safeStr(presented,64));
   const st=String((usr&&usr.pinHash)||'');if(st.startsWith('s3$'))return s3Verify(h,st);if(st.startsWith('s2$'))return st===h;return false}

@@ -17724,7 +17724,7 @@ async function boot(){
     brigadeYearSim,brigadeYearCsvDl,brigadeRebalance,brigadeRebalanceApply,openBrigadeYear,
     exportBrigadeIcs,exportMyRotIcs,
     /* ===== 3.18: операционный протокол, квартальный лист, заявки «Мой месяц», OCR, подсказки ===== */
-    opsQueue,opsFlush,opsActive,opsEnqueue,opsSnapshot,opsRollback,opsFallbackSchedule,get OPS(){return window.__PT_OPS},
+    opsQueue,opsFlush,opsActive,opsEnqueue,opsSnapshot,opsRollback,opsRollbackInverse,opsCellOp,opsFallbackSchedule,get OPS(){return window.__PT_OPS},
     sigQuarterHtml,sigQuarterRanges,sigQuarterSheet,openSigQuarterModal,sigFetchRange,
     meVacRequest,meVacSubmit,meVacWithdraw,meSwapRequest,meSwapSubmit,meSwapCancel,
     ocrCfg,ensureOcr,ocrSelfTest,ocrImageBuf,renderOcrCard,bindOcrCard,get OCR_MODE(){return OCR_MODE},
@@ -22035,6 +22035,42 @@ function printMeMonth(){
    пишет аудит и рассылает остальным клиентам. При отказе клиент откатывает батч из
    снимка и показывает причину. Полная публикация — страховка (45 с) и ручная кнопка. */
 const OPS=window.__PT_OPS=window.__PT_OPS||{q:[],t:null,pend:{},unsupported:0,fallbackT:null,cidN:0};
+/* CLI-06: чистый откат ячейки plan/fact обратной операцией и пакет обратных операций.
+   Возврат к снапшоту стирал правки, сделанные пользователем во время обработки батча. */
+function opsPrior(eid,y,m,d,store){
+  const mk=mkOf(y,m);
+  const v=store&&store[mk]&&store[mk][eid]?store[mk][eid][d]:null;
+  return (v===null||v===undefined||v==='')?null:String(v);
+}
+function opsCellOp(store,eid,y,m,d,kind){
+  return {k:kind,eid,y,m,d,code:opsPrior(eid,y,m,d,store)};
+}
+function opsRollbackInverse(snap){
+  if(!snap)return[];
+  const out=[];const seen={};
+  const push=(store,eid,y,m,d,kind)=>{
+    const key=kind+'|'+eid+'|'+y+'|'+m+'|'+d;
+    if(Object.prototype.hasOwnProperty.call(seen,key))return;
+    seen[key]=1;
+    out.push(opsCellOp(store,eid,y,m,d,kind));
+  };
+  const walk=(store,kind)=>{
+    if(!store||typeof store!=='object')return;
+    Object.keys(store).forEach(mk=>{
+      const re=/^(\d{4})-(\d{1,2})$/.exec(String(mk));if(!re)return;
+      const y=+re[1],m=+re[2];const mm=store[mk];
+      if(!mm||typeof mm!=='object')return;
+      Object.keys(mm).forEach(eid=>{
+        const days=mm[eid];
+        if(!days||typeof days!=='object')return;
+        Object.keys(days).forEach(d=>push(store,eid,y,m,+d,kind));
+      });
+    });
+  };
+  walk(snap.plan,'plan');
+  walk(snap.fact,'fact');
+  return out;
+}
 function opsActive(){
   try{return !OPS.unsupported&&wsOn()&&state&&state.settings&&state.settings.wsOps!==false}catch(e){return false}
 }
@@ -22065,6 +22101,10 @@ function opsRollback(snap){
   if(!snap)return;
   state.plan=snap.plan;state.fact=snap.fact;state.vac=snap.vac;state.swaps=snap.swaps;
   bust();
+  /* CLI-06: откат не затирает правки, сделанные во время обработки батча, —
+     каждая ячейка возвращается к своему предыдущему значению операцией. */
+  const inv=opsRollbackInverse(snap);
+  if(inv.length){if(opsActive()){inv.forEach(op=>opsEnqueue(OPS.q,op))}else{try{inv.forEach(op=>opsCacheAdd(op))}catch(e){}opsCacheBadge()}}
   try{save(true)}catch(e){}
   try{refreshDataViews()}catch(e){}
 }

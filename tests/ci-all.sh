@@ -65,10 +65,12 @@ run node tests/lib-versions.mjs
 run node tests/poc-pdf.mjs
 echo "--- R-07 (этап 8): защищённый вход s3$/challenge-response ---"
 run node tests/auth-kdf.mjs
+run node tests/ops-rollback.mjs
+run node tests/calendar-ref.mjs
 run node tests/smoke-367.mjs План-табель-WFM-3.67.html
 run node tests/smoke-367.mjs План-табель-WFM-3.67-offline.html
 run node tests/e2e-cr-auth.mjs
-echo "CI-ALL: PASS (3.36–3.67: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack, lib-versions/poc-pdf, auth-kdf/smoke-367/e2e-cr-auth)"
+echo "CI-ALL: PASS (3.36–3.67: регрессы, поезд, серверные интеги, офлайн финалов, security/resilience/e2e, doc-refs/build-offline/lan-pack, lib-versions/poc-pdf, auth-kdf/ops-rollback/calendar-ref/smoke-367/e2e-cr-auth)"
 
 # TST-04/R-14: итоговый код по числу отказов (контур не обрывается на первом падении)
 exit $FAILS
