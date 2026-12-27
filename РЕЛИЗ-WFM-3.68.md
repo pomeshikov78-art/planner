@@ -55,7 +55,7 @@ CI: `bash tests/ci-all.sh` — 64 прогона наборов, **2276 пров
 - **PERF-01 / З-26:** `.github/workflows/nightly.yml` — `ops-rollback`, `calendar-ref`, `load-clients` (200 клиентов),
   `render-profile` (N=500), `scale-stress`, `soak`, `poc-pdf`; cron `0 3 * * *` + `workflow_dispatch`,
   `upload-artifact`, `set -o pipefail` (чтобы код возврата не терялся через `tee`). `ci.yml` остаётся быстрым.
-- **DOC-01 / З-25:** `LICENSE` (MIT), этот файл, примечания в `README.md` и `РЕЛИЗ-WFM-3.67.md`.
+- **DOC-01 / З-25:** `LICENSE` (ISC — совпадает с `license: "ISC"` в package.json), этот файл, примечания в `README.md` и `РЕЛИЗ-WFM-3.67.md`.
 
 ## Как собрать и проверить
 
