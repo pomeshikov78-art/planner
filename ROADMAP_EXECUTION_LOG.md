@@ -231,7 +231,8 @@ integ-353 падал при повторном прогоне (накоплен�
 
 ## Статус публикации (2026-12-27)
 - Ветка **`audit-fix-3.67` опубликована**: `https://github.com/pomeshikov78-art/planner/tree/audit-fix-3.67`,
-  head `079d3a9`; относительно `main` — `ahead 7 / behind 0`, 38 файлов, +1713/−684 (их волна к этому
+  head **`f760269`**; относительно `main` (`22be86f`) — **`ahead 10 / behind 0`**, 38 файлов,
+  **+1740/−684** (их волна к этому
   моменту уже вмержена в `main` коммитом `22be86f`, PR #7 закрыт; поэтому в ветке сделан
   `git merge -X ours origin/main` — дерево не изменилось, проверялось `git diff` пустым).
 - **`.github/workflows/nightly.yml` (З-26 / PERF-01) в опубликованную ветку НЕ включён:**
@@ -246,6 +247,11 @@ integ-353 падал при повторном прогоне (накоплен�
   `403 Resource not accessible by personal access token`) и **Actions: Read and write**
   (ручной запуск `ci.yml` через `workflow_dispatch` тоже 403). Проверка диффов и чтение
   списков веток/PR/прогонов — работают.
+  Проверка опубликованного дерева через `GET /contents`: `tests/pin-legacy.mjs`, `attr-esc.mjs`,
+  `quota-hour.mjs`, `calendar-ref.mjs`, `ops-rollback.mjs`, `ci-all.sh`, `LICENSE`,
+  `server/hour-key.mjs`, `.github/workflows/ci.yml` — на месте; `nightly.yml` — `404` (ожиданно).
+  Актуальная резервная копия: `/home/user/audit-fix-3.67.bundle` (head `5ea29b9` на момент сборки).
+  Подробные цифры и список недостающих областей токена — `/home/user/PLAN_WFM_3.67.md`, §7.2–7.3.
 - Диагностическая ветка `tmp-perm-diagnostic` (проверка прав на содержимое) создана и удалена,
   в репозитории её нет.
 
