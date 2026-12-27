@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { boot, mkOk } from './harness.mjs';
 
-const FILE = process.argv[2] || 'План-табель-WFM-3.68.html';
+const FILE = process.argv[2] || 'План-табель-WFM-3.69.html';
 const { ok, section, report } = mkOk();
 const src = readFileSync(FILE, 'utf8');
 

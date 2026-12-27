@@ -22,6 +22,19 @@ export async function boot(fileRel, opts = {}) {
   const dom = new JSDOM(html, {
     runScripts: 'dangerously', pretendToBeVisual: true,
     url: (opts && opts.url) || 'http://127.0.0.1/', virtualConsole: vc,
+    /* 3.69 · З-30: предзаполнение хранилищ до выполнения скриптов страницы —
+       иначе невозможно проверить восстановление состояния при старте (перезагрузку).
+       opts.storage / opts.session: {ключ: строка | объект} */
+    beforeParse(win) {
+      try {
+        const put = (st, src) => {
+          if (!src || !st) return;
+          for (const [kk, vv] of Object.entries(src)) st.setItem(kk, typeof vv === 'string' ? vv : JSON.stringify(vv));
+        };
+        put(win.localStorage, opts && opts.storage);
+        put(win.sessionStorage, opts && opts.session);
+      } catch (e) { }
+    },
   });
   const { window } = dom;
   let mmMatches = false;

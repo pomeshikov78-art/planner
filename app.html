@@ -6,7 +6,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>План-табель служебной деятельности · WFM 3.68</title>
+<title>План-табель служебной деятельности · WFM 3.69</title>
 <meta name="description" content="Планирование служебной деятельности, табель учёта рабочего времени (Т-13), дежурства, производственный календарь 2010–2035, аналитика загруженности, импорт PDF/CSV, экспорт Excel.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1901,6 +1901,8 @@ html[data-theme=dark] body.cvd{--viz1:#56B4E9;--viz2:#009E73;--viz3:#E69F00;--vi
             </select>
           </div>
         </div>
+        <label class="chkrow" style="margin-top:8px"><input type="checkbox" id="uiRememberView" checked> Запоминать состояние экрана <span class="hint">(вкладка, месяц, кисть, видимые подразделения, режим ячеек и срез дашборда — 3.69, З-31)</span></label>
+        <div class="hint" style="margin:6px 0 0"><button class="btn ghost tiny" id="uiForgetView">Забыть сохранённый экран</button> состояние хранится только в этом браузере (localStorage) и не уходит в канон ЛВС</div>
         <label class="chkrow" style="margin-top:8px"><input type="checkbox" id="uiCvd"> Альтернативная палитра графиков, безопасная при дальтонизме (Okabe–Ito)</label>
         <div class="hint" style="margin-top:8px">Тему переключает также кнопка ◐ в шапке (светлая → тёмная → как в системе); режим «как в системе» следует настройкам ОС и меняется автоматически. Масштаб и плотность полезны на больших мониторах и в тесных сетках: компактный режим показывает больше сотрудников без прокрутки. Настройки интерфейса хранятся только на этом рабочем месте и не передаются другим пользователям сети.</div>
       </div>
@@ -3268,6 +3270,7 @@ function showTab(t,skipHash){
     const act=document.querySelector('.tabbtn.act');
     if(act&&act.scrollIntoView)act.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
   }catch(e){}
+  try{viewStateSoon()}catch(e){}   /* 3.69 · З-31: смена экрана запоминается */
 }
 function refreshDataViews(){
   bust();renderMast();
@@ -3294,6 +3297,7 @@ function refreshAll(){
   if(activeTab==='cal')renderCal();
   if(activeTab==='an')renderAnalytics();
   try{updatePendingBadges()}catch(e){}   /* 3.35: бейджи «ожидают» на вкладках */
+  try{viewStateSoon()}catch(e){}   /* 3.69 · З-31: месяц/подразделения/кисть меняются через refreshAll */
 }
 function fillSelectors(){
   const ys=$('yearSel');
@@ -3315,6 +3319,8 @@ function fillSelectors(){
     if(prev&&Array.from(s.options).some(o=>o.value===prev))s.value=prev;
     else if(id==='dutyDept'){s.value=state.settings.dutyDept||state.departments[0]?.id}
   });
+  /* 3.69 · З-31: восстановленный срез дашборда должен попасть в селектор */
+  try{const s0=$('dashDept');if(s0&&(dashDept==='all'||state.departments.some(d=>d.id===dashDept)))s0.value=dashDept}catch(e){}
   const ay=$('anYear');if(ay&&!ay.options.length){for(let y=YMAX;y>=YMIN;y--)ay.add(new Option(y,y));ay.value=cur.y}
   const hy=$('holYear');if(hy&&!hy.options.length){for(let y=YMAX;y>=YMIN;y--)hy.add(new Option(y,y));hy.value=cur.y}
   const apM=$('apM'),apY=$('apY');
@@ -3435,6 +3441,86 @@ function cycleTheme(){
   const next=order[(order.indexOf(uiThemeMode())+1)%3];
   setUiPref('themeMode',next);applyUi();
   toast('Тема: '+THEME_NAMES[next]+(next==='auto'?' (следит за настройками ОС)':''));
+}
+/* ================= 3.69 · З-31 (VIZ-02 «Saved views»): СОСТОЯНИЕ ПРЕДСТАВЛЕНИЯ =================
+   Экран рабочего места = вкладка + рассматриваемый месяц + кисть + режим ячеек
+   + видимые подразделения + режим периода и срез дашборда (пункт З-31 плана аудита,
+   требование VIZ-02 «Saved views»). В 3.68 и прежних
+   версиях это терялось при каждом F5: приложение всегда открывало дашборд и
+   текущий месяц, диспетчер восстанавливал вид вручную (З-31 в плане аудита).
+   Хранение — localStorage('pt.ui') под ключом "view", рядом с темой и
+   плотностью: персональная настройка рабочего места, она НЕ входит в канон ЛВС
+   и не участвует в обмене/merge (см. комментарий к uiPrefs выше).
+   Целостность: значения проверяются против актуальных данных — удалённое
+   подразделение, снятый с таблицы код кисти, недоступный год или отключённый
+   экран молча откатываются к безопасному умолчанию, а ссылка #tab из адресной
+   строки всегда важнее сохранённого экрана. Каждый откат фиксируется в отчёте
+   viewRestoreReport — «молчаливое» восстановление наблюдаемо из тестов. */
+const VS_TABS=['dash','me','plan','duty','swap','vac','tabel','cal','an','rep','ops','board','pdf','data','set'];
+const VS_VIEW_MODES=['code','coeff','hours'];
+const VS_PER_MODES=['month','week','quarter','year','custom'];
+const VS_DATE=/^\d{4}-\d{2}-\d{2}$/;
+let viewRestoreReport=null;
+function viewRemember(){return uiPrefs().rememberView!==false}   /* по умолчанию — запоминать */
+function viewStateGet(){
+  const a=per.anchor||TODAY();
+  return {tab:activeTab,cur:{y:cur.y,m:cur.m},brush:brush,view:viewMode,
+    depts:Array.from(deptVis||[]),
+    per:{mode:per.mode,anchor:k(a.getFullYear(),a.getMonth()+1,a.getDate()),from:per.customFrom||null,to:per.customTo||null},
+    dash:dashDept,at:Date.now()};
+}
+function viewStateCapture(){
+  if(!viewRemember())return false;
+  try{setUiPref('view',viewStateGet());return true}catch(e){return false}
+}
+let vsTimer=null;
+function viewStateSoon(){clearTimeout(vsTimer);vsTimer=setTimeout(viewStateCapture,150)}   /* дебаунс: перерисовка идёт пачками */
+function viewDate(s){
+  const t=String(s||'');if(!VS_DATE.test(t))return null;
+  const d=new Date(t+'T00:00:00');return isNaN(d.getTime())?null:d;
+}
+function viewStateRestore(){
+  const rep={applied:[],rejected:[],dropped:[]};viewRestoreReport=rep;
+  const v=uiPrefs().view;
+  if(!viewRemember()){rep.rejected.push('rememberView');return rep}
+  if(!state){rep.rejected.push('нет данных');return rep}
+  if(!v||typeof v!=='object'){rep.rejected.push('пусто');return rep}
+  const ids=new Set(((state&&state.departments)||[]).map(d=>d.id));
+  const codes=new Set(((state&&state.reasons)||[]).map(r=>r.code));
+  if(VS_TABS.includes(v.tab))rep.applied.push('tab');else rep.rejected.push('tab:'+v.tab);
+  const cy=+((v.cur||{}).y),cm=+((v.cur||{}).m);
+  if(Number.isInteger(cy)&&cy>=YMIN&&cy<=YMAX&&Number.isInteger(cm)&&cm>=1&&cm<=12){cur.y=cy;cur.m=cm;rep.applied.push('cur')}else rep.rejected.push('cur');
+  if(v.brush==='erase'||codes.has(v.brush)){brush=v.brush;rep.applied.push('brush')}else rep.rejected.push('brush:'+v.brush);
+  if(VS_VIEW_MODES.includes(v.view)){viewMode=v.view;rep.applied.push('view')}else rep.rejected.push('view:'+v.view);
+  const rawD=Array.isArray(v.depts)?v.depts:[];
+  const keep=rawD.filter(id=>ids.has(id));
+  rep.dropped=rawD.filter(id=>!ids.has(id));   /* удалённые с прошлой сессии подразделения — наблюдаемо, но не ошибка */
+  if(keep.length){deptVis=new Set(keep);rep.applied.push('depts:'+keep.length)}else rep.rejected.push('depts');
+  const pv=v.per||{};
+  if(VS_PER_MODES.includes(pv.mode)){per.mode=pv.mode;rep.applied.push('per')}else rep.rejected.push('per:'+pv.mode);
+  const ad=viewDate(pv.anchor);if(ad){per.anchor=ad;rep.applied.push('anchor')}else rep.rejected.push('anchor');
+  const cf=viewDate(pv.from),ct=viewDate(pv.to);
+  if(per.mode==='custom'){
+    if(cf&&ct&&cf<=ct){per.customFrom=pv.from;per.customTo=pv.to;rep.applied.push('custom')}
+    else{per.customFrom=null;per.customTo=null;rep.rejected.push('custom')}   /* from>to или мусорная дата */
+  }else{per.customFrom=null;per.customTo=null}   /* для иных режимов границы не нужны — это не ошибка */
+  if(v.dash==='all'||ids.has(v.dash)){dashDept=v.dash;rep.applied.push('dashDept')}else rep.rejected.push('dashDept');
+  return rep;
+}
+/* Экран, который показать после старта: ссылка #tab важнее сохранённого состояния. */
+function viewTabFor(hash){
+  const t=String(hash||'').replace(/^#/,'');
+  if(VS_TABS.includes(t))return t;
+  const v=viewRemember()?uiPrefs().view:null;
+  if(v&&typeof v==='object'&&VS_TABS.includes(v.tab))return v.tab;
+  return 'dash';
+}
+function viewStateForget(){
+  try{const p=uiPrefs();delete p.view;localStorage.setItem('pt.ui',JSON.stringify(p));return true}catch(e){return false}
+}
+function initViewState(){
+  try{window.addEventListener('pagehide',viewStateCapture)}catch(e){}   /* F5, закрытие вкладки */
+  try{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')viewStateCapture()})}catch(e){}
 }
 /* 3.19: мелкие UX-улучшения — кнопка «наверх», тень закреплённой колонки, авто-тема ОС */
 function initUiUx(){
@@ -3618,6 +3704,23 @@ function showHelp(){
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
         <li><b>Сервер ЛВС</b>: <code>GET/PUT /api/v1/budgets</code> — общий справочник лимитов ФОТ (файл <code>PT_BUDGET_FILE</code>): формат <code>{items:{"YYYY-MM":{deptId:лимит|null}}}</code>, права staff/admin/budget, валидация формата месяцев и чисел, merge по месяцам last-write-wins по ts, аудит «budgets», WS-трансляция <code>{type:'budgets'}</code>, персистентность.</li>
         <li><b>Клиент</b>: кнопки «⇪/⇩ Бюджеты» в карточке «Бюджет и лимиты ФОТ» и команды палитры; локальные изменения получают ts (<code>state.budgetsTs</code>); при WS-событии лимиты подтягиваются автоматически; телеметрия budget:push/budget:pull.</li>
+      </ul>
+      <div class="lbl" style="margin-top:12px">Новое в версии 3.69 — экран переживает перезагрузку и контур восстановления под тестами (З-31, З-42)</div>
+      <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
+        <li><b>Состояние экрана (З-31)</b>: вкладка, рассматриваемый месяц, кисть, режим ячеек,
+            видимые подразделения, режим периода и срез дашборда восстанавливаются при запуске.
+            Хранятся только в этом браузере (<code>localStorage</code>), в канон ЛВС не публикуются;
+            устаревшие значения (удалённый отдел, снятый код) откатываются к умолчанию, ссылка
+            <code>#tab</code> важнее сохранённого экрана. Отключается: Настройки → «Запоминать состояние экрана»
+            (<code>tests/view-state.mjs</code>).</li>
+        <li><b>Контур восстановления (З-42 · эксплуатационная зрелость, R-19)</b>: <code>backupNow</code> / <code>backups</code> /
+            <code>backupRestore</code> / <code>rollback</code> и режим реплики с <code>promote</code> впервые
+            закрыты сквозным тестом <code>tests/backup-restore.mjs</code> и включены в CI. Попутно исправлены
+            две ошибки сервера: пустое имя файла копии разрешалось в сам каталог (внятный отказ теперь),
+            а сортировка копий по строке имени ставила <code>c9</code> выше <code>c13</code> — ротация
+            <code>PT_BACKUP_KEEP</code> могла удалить свежие снимки.</li>
+        <li><b>Нумерация</b>: номер версии клиента, узла синхронизации и <code>package.json</code>
+            приведён к 3.69 (узел сообщал 3.67).</li>
       </ul>
       <div class="lbl" style="margin-top:12px">Новое в версии 3.68 — контур исправлений аудита (З-01…З-26)</div>
       <ul class="hint" style="margin:6px 0 18px;line-height:1.6">
@@ -5899,7 +6002,7 @@ function renderDash(){
     const s2=$('dashDept');if(!s2)return;
     s2.value=(s2.value===el.dataset.dep)?'all':el.dataset.dep;
     try{dashDept=s2.value}catch(e2){}
-    renderDash();updateSliceBar('dash');teleHit('crossfilter');
+    renderDash();updateSliceBar('dash');teleHit('crossfilter');try{viewStateSoon()}catch(e4){}
     try{renderQa()}catch(e3){}};});
   const dbH=$('deptBarsHint');
   if(dbH)dbH.innerHTML=`группа сопоставимых: медиана <b>${fmtStd(med,{dec:1,pct:1})}</b> (метка md), полоса <b>P25–P75</b> = ${fmtStd(p25,{dec:1,pct:1})}…${fmtStd(p75,{dec:1,pct:1})} (серая зона) · клик по строке — фильтр дашборда по подразделению`;
@@ -16136,10 +16239,18 @@ function initEvents(){
   $('uiTheme').onchange=e=>{setUiPref('themeMode',e.target.value);applyUi();toast('Тема: '+THEME_NAMES[e.target.value])};
   $('uiScale').onchange=e=>{setUiPref('uiScale',+e.target.value||100);applyUi();toast('Масштаб интерфейса: '+e.target.value+' %')};
   $('uiDensity').onchange=e=>{setUiPref('compact',e.target.value==='compact');applyUi();toast(e.target.value==='compact'?'Компактная плотность таблиц':'Обычная плотность таблиц')};
+  /* 3.69 · З-31: запоминание состояния экрана (персональная настройка рабочего места) */
+  const rvs=$('uiRememberView');
+  if(rvs){rvs.checked=viewRemember();
+    rvs.onchange=e=>{setUiPref('rememberView',!!e.target.checked);
+      if(!e.target.checked)viewStateForget();
+      toast(e.target.checked?'Экран будет восстановлен после перезагрузки':'Состояние экрана больше не запоминается — сохранённое удалено')}}
+  const fvs=$('uiForgetView');
+  if(fvs)fvs.onclick=()=>{viewStateForget();toast('Сохранённое состояние экрана удалено','ok')};
   $('btnTheme').onclick=()=>cycleTheme();
   $('btnHelp').onclick=showHelp;
   /* --- кисть --- */
-  $('brushBox').addEventListener('click',e=>{const b=e.target.closest('.brush');if(!b)return;brush=b.dataset.code;renderBrushes()});
+  $('brushBox').addEventListener('click',e=>{const b=e.target.closest('.brush');if(!b)return;brush=b.dataset.code;renderBrushes();try{viewStateSoon()}catch(e2){}});   /* 3.69 · З-31 */
   /* --- покраска плана --- */
   const tw=$('tblWrap');
   let selStart=null,gestured=false;
@@ -16192,7 +16303,7 @@ function initEvents(){
   let searchT=null;
   $('searchInp').oninput=()=>{clearTimeout(searchT);searchT=setTimeout(renderPlanTable,180)};
   $('btnView').onclick=()=>{viewMode=viewMode==='code'?'coeff':viewMode==='coeff'?'hours':'code';
-    $('btnView').textContent='Ячейки: '+(viewMode==='code'?'Коды':viewMode==='coeff'?'Коэффициенты':'Часы');renderPlanTable()};
+    $('btnView').textContent='Ячейки: '+(viewMode==='code'?'Коды':viewMode==='coeff'?'Коэффициенты':'Часы');renderPlanTable();try{viewStateSoon()}catch(e2){}};
   $('chkShowWarn').onchange=renderPlanTable;
   $('chkShowNorm').onchange=renderPlanTable;
   $('btnSelFill').onclick=()=>fillSelection(brush==='erase'?null:brush);
@@ -16223,9 +16334,9 @@ function initEvents(){
     toast(`Назначено «${code}»: ${n} ячеек`,'ok');
   };
   $('deptBox').addEventListener('change',e=>{const id=e.target.dataset.dep;if(!id)return;
-    e.target.checked?deptVis.add(id):deptVis.delete(id);renderPlanTable()});
-  $('btnDeptAll').onclick=()=>{deptVis=new Set(state.departments.map(d=>d.id));renderDeptFilters();renderPlanTable()};
-  $('btnDeptNone').onclick=()=>{deptVis.clear();renderDeptFilters();renderPlanTable()};
+    e.target.checked?deptVis.add(id):deptVis.delete(id);renderPlanTable();try{viewStateSoon()}catch(e2){}});
+  $('btnDeptAll').onclick=()=>{deptVis=new Set(state.departments.map(d=>d.id));renderDeptFilters();renderPlanTable();try{viewStateSoon()}catch(e){}};   /* 3.69 · З-31 */
+  $('btnDeptNone').onclick=()=>{deptVis.clear();renderDeptFilters();renderPlanTable();try{viewStateSoon()}catch(e){}};   /* 3.69 · З-31 */
   /* --- операции --- */
   $('btnUndo').onclick=undo;
   $('btnRedo').onclick=redo;
@@ -16250,10 +16361,10 @@ function initEvents(){
       const ns=new Date(s);ns.setDate(ns.getDate()+len*v);const ne=new Date(ns);ne.setDate(ne.getDate()+len-1);
       $('crFrom').value=k(ns.getFullYear(),ns.getMonth()+1,ns.getDate());$('crTo').value=k(ne.getFullYear(),ne.getMonth()+1,ne.getDate());
       per.customFrom=$('crFrom').value;per.customTo=$('crTo').value;}
-    renderDash()};
+    renderDash();try{viewStateSoon()}catch(e){}};
   $('perPrev').onclick=()=>stepP(-1);
   $('perNext').onclick=()=>stepP(1);
-  $('btnTodayGo').onclick=()=>{per.anchor=TODAY();if(per.mode==='custom'){per.customFrom=null;per.customTo=null}renderDash()};
+  $('btnTodayGo').onclick=()=>{per.anchor=TODAY();if(per.mode==='custom'){per.customFrom=null;per.customTo=null}renderDash();try{viewStateSoon()}catch(e){}};   /* 3.69 · З-31 */
   /* 3.25: защита выбора дат — «с» не может быть позже «по» */
   const guardDates=(fromEl,toEl,apply)=>{
     const fix=()=>{
@@ -16272,7 +16383,7 @@ function initEvents(){
     toEl.addEventListener('change',()=>{if(fix())apply()});
   };
   guardDates($('crFrom'),$('crTo'),()=>{per.customFrom=$('crFrom').value;per.customTo=$('crTo').value;renderDash()});
-  $('dashDept').onchange=()=>{renderDash();try{renderQa()}catch(e){}try{updateSliceBar('dash')}catch(e){}};   /* 3.25: каскад отдела в «Назначить период» */
+  $('dashDept').onchange=()=>{renderDash();try{renderQa()}catch(e){}try{updateSliceBar('dash')}catch(e){}try{viewStateSoon()}catch(e){}};   /* 3.69 · З-31 */   /* 3.25: каскад отдела в «Назначить период» */
   $('dashSort').onchange=renderDash;
   $('dashEmpSearch').oninput=()=>{clearTimeout(searchT);searchT=setTimeout(renderDash,200)};
   $('ganttDept').onchange=renderDash;
@@ -17081,6 +17192,7 @@ function initEvents(){
   $('modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal()});
   window.addEventListener('beforeunload',()=>{try{saveNow()}catch(e){}});
   initUiUx();   /* 3.19: кнопка «наверх», тень закреплённой колонки, авто-тема ОС */
+  try{initViewState()}catch(e){}   /* 3.69 · З-31: захват экрана при уходе со страницы */
   initPlanKeyboard();   /* 3.20: стрелки/Enter/Del в сетке плана */
   /* 3.21: предпросмотр печати */
   if($('btnPrev'))$('btnPrev').onclick=()=>{try{printView('plan',{preview:true})}catch(e){toast('Предпросмотр недоступен: '+(e.message||e),'err')}};
@@ -17226,6 +17338,8 @@ async function boot(){
   if(!state.rules.some(r=>r.id==='certRequired'))state.rules.push({id:'certRequired',name:'Требуется действующий допуск для назначения на дежурство',type:'bool',val:true,sev:'crit',on:false});
   deptVis=new Set(state.departments.map(d=>d.id));
   if(cur.y<YMIN||cur.y>YMAX)cur.y=clamp(cur.y,YMIN,YMAX);
+  /* 3.69 · З-31: восстановление экрана — до первой отрисовки, с валидацией по актуальным данным */
+  try{viewStateRestore()}catch(e){}
   applyTheme();
   initEvents();
   refreshAll();
@@ -17237,7 +17351,7 @@ async function boot(){
   $('dutyMin').value=d0?(d0.minDuty||0):0;
   $('dutyRest').value=rule('restAfterDuty').val||1;
   const h=(location.hash||'').replace('#','');
-  showTab(['dash','me','plan','duty','swap','vac','tabel','cal','an','rep','ops','board','pdf','data','set'].includes(h)?h:'dash',true);   /* 3.19: «Мой месяц» и «Канбан» тоже открываются по ссылке #hash */
+  showTab(viewTabFor(h),true);   /* 3.19: все экраны открываются по #hash; 3.69 · З-31: без ссылки — восстановленный экран */
   wfmInit();
   try{initMobileShell()}catch(e){}   /* 3.38: мобильная волна */
   try{renderBudgets();renderBudgetNag()}catch(e){}   /* 3.39: бюджет */
@@ -17330,9 +17444,13 @@ async function boot(){
     sigJournalList,sigJournalAdd,sigJournalMerge,sigAckUpdate,sigAckSend,unackedSigs,updateSigBadge,openSigJournal,sigTestLocal,sigWho,
     renderBoard,kanbanRefresh,renderNetAdmin,openPermsMatrix,
     renderMyMonth,meEmp,meSetEmp,meMonthStat,meMk,meNav,printMeMonth,printSigSheet,sigSheetHtml,
-    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.68',
+    sigCfg,playSignal,sigNotify,geoPrev,ver:'3.69',
     /* ===== 3.19: интерфейс и доступность ===== */
     uiPrefs,setUiPref,uiThemeMode,applyUi,cycleTheme,initUiUx,systemMotionOk,
+    /* ===== 3.69 · З-31: состояние представления ===== */
+    viewRemember,viewStateGet,viewStateCapture,viewStateSoon,viewStateRestore,viewStateForget,viewTabFor,initViewState,
+    VS_TABS,VS_PER_MODES,VS_VIEW_MODES,
+    get viewRestoreReport(){return viewRestoreReport},
     get THEME_NAMES(){return THEME_NAMES},
     /* ===== 3.20: клавиатурная сетка, сортировка списка, KPI-ссылки ===== */
     focusCell,kbPaintSel,initPlanKeyboard,warnEmpSet,visibleEmps,
@@ -17639,7 +17757,7 @@ function setPeriodMode(pm){
     if($('crFrom'))$('crFrom').value=k(start.getFullYear(),start.getMonth()+1,start.getDate());
     if($('crTo'))$('crTo').value=k(end.getFullYear(),end.getMonth()+1,end.getDate());
   }
-  renderDash();
+  renderDash();try{viewStateSoon()}catch(e){}   /* 3.69 · З-31: режим периода */
 }
 /* ===== 3.23: ПАКЕТ РУКОВОДИТЕЛЯ — четыре отчёта одним нажатием =====
    Сводка по подразделениям, дежурства/ночные/сверхурочные, отпуска и нарушения
@@ -17754,7 +17872,7 @@ function mgrSlidesHtml(){
   const n2=v=>parseFloat(String(v==null?0:v).replace(',','.'))||0;
   const overDuty=dutyRows.slice().sort((a,b)=>n2(b[2])-n2(a[2])).slice(0,10);
   const stamp=esc(stampPlain('rep'));
-  const ver=(window.APP&&APP.ver)||'3.68';
+  const ver=(window.APP&&APP.ver)||'3.69';
   const foot='<footer>'+esc(state.org)+' · '+esc(MUP[m-1])+' '+y+' · '+stamp+'</footer>';
   const kpi=(t,v,d)=>'<div class="kpi"><div class="kt">'+t+'</div><div class="kv">'+v+'</div><div class="kd">'+d+'</div></div>';
   const tbl=(head,rows)=>'<table><thead><tr>'+head.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'

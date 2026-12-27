@@ -105,7 +105,7 @@ function originOk(req){
 }
 const DIGEST_TIMES=(E('PT_DIGEST_CRON')||'').split(',').map(s=>s.trim()).filter(Boolean);
 const GZ_PREFIX='GZ1:';
-const VER='3.67';
+const VER='3.69';   /* 3.69 · З-42: узел сообщал устаревшую версию (3.67) — приведена к релизному поезду */
 /* 3.22: счётчики для /metrics (Prometheus) */
 const MET={pushes:0,opsBatches:0,opsApplied:0,denies:0,authFail:0,backups:0,sso:0,tabel:0,skud:0,xchg:{},xchgRetry:0};   /* 3.35: +журнал обмена */
 /* 3.23: резервные копии канона по расписанию */
@@ -442,7 +442,7 @@ async function recoverCanon(){
       if(o&&o.counter!=null&&(o.gz||o.data)){o._src='hist/'+f;return o}}
   }catch(e){}
   try{
-    const files=(await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')).sort().reverse();
+    const files=bkDesc((await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')));   /* 3.69 · З-42: самый свежий снимок — по номеру канона */
     for(const f of files){const b=decWrap(await readFile(path.join(BACKUP_DIR,f),'utf8').catch(()=>null));
       if(b&&b.canon&&b.canon.counter!=null){return{...b.canon,_src:'backup/'+f}}}
   }catch(e){}
@@ -1260,7 +1260,11 @@ async function adminApi(m,au){
     }catch(e){return{ok:1,items:[]}}
   }
   if(act==='rollback'){
-    const f=path.join(HIST_DIR,path.basename(String(m.file||'')));
+    /* 3.69 · З-42: пустое имя раньше резолвилось в сам каталог истории (existsSync(dir)=true)
+       и давало запутанную ошибку; теперь — явный отказ до обращения к файловой системе */
+    const fn=String(m.file||'').trim();
+    if(!fn||fn==='.')return{ok:0,err:'не указан файл истории'};
+    const f=path.join(HIST_DIR,path.basename(fn));
     if(!existsSync(f))return{ok:0,err:'нет файла истории'};
     const old=decWrap(await readFile(f,'utf8').catch(()=>null));if(!old)return{ok:0,err:'повреждённая запись истории'};
     CANON={...old,counter:(CANON?CANON.counter:0)+1,ts:now(),by:'rollback:'+(au.login||'admin')};
@@ -1270,14 +1274,16 @@ async function adminApi(m,au){
   }
   if(act==='backups'){   /* 3.23 */
     try{
-      const files=(await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')).sort().reverse();
+      const files=bkDesc((await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')));   /* 3.69 · З-42 */
       return{ok:1,items:files.map(f=>{const mm=f.match(/c(\d+)\.json$/);const ts=f.split('-')[1];
         return{file:f,counter:mm?+mm[1]:0,stamp:ts}})};
     }catch(e){return{ok:1,items:[]}}
   }
   if(act==='backupNow'){const n=await makeBackup(au.login||'admin');return n?{ok:1,file:n}:{ok:0,err:'нет канона'}}
   if(act==='backupRestore'){   /* 3.23 */
-    const f=path.join(BACKUP_DIR,path.basename(String(m.file||'')));
+    const fn=String(m.file||'').trim();   /* 3.69 · З-42: тот же класс отказов, что и у rollback */
+    if(!fn||fn==='.')return{ok:0,err:'не указан файл копии'};
+    const f=path.join(BACKUP_DIR,path.basename(fn));
     if(!existsSync(f))return{ok:0,err:'нет файла копии'};
     const b=decWrap(await readFile(f,'utf8').catch(()=>null));if(!b||!b.canon)return{ok:0,err:'повреждённая копия'};
     CANON={...b.canon,counter:(CANON?CANON.counter:0)+1,ts:now(),by:'restore:'+(au.login||'admin')};
@@ -1870,6 +1876,15 @@ function replicaConnect(){
 replicaConnect();
 
 /* ---------- 3.23: резервные копии канона ---------- */
+/* 3.69 · З-42: имя копии — backup-YYYYMMDD-HHMMSS-c<N>.json, где N — номер канона.
+   Прежняя сортировка по строке путала c9 и c13 («c9» > «c13»), из-за чего
+   «старейшая» копия определялась неверно: ротация при PT_BACKUP_KEEP могла удалить
+   свежую копию вместо старой, а панель /admin показывала список не по времени.
+   Сортировка идёт по числовому номеру канона, при равенстве — по метке времени. */
+function bkNo(f){const m=/-c(\d+)\.json$/.exec(String(f||''));return m?+m[1]:-1}
+function bkStamp(f){const m=/^backup-(\d{8})-(\d{6})/.exec(String(f||''));return m?m[1]+m[2]:''}
+function bkDesc(files){return files.slice().sort((a,b)=>(bkNo(b)-bkNo(a))||(bkStamp(b)<bkStamp(a)?-1:bkStamp(b)>bkStamp(a)?1:0))}
+function bkAsc(files){return bkDesc(files).reverse()}
 async function makeBackup(who){
   if(!CANON)return null;
   try{await mkdir(BACKUP_DIR,{recursive:true})}catch(e){}
@@ -1881,7 +1896,7 @@ async function makeBackup(who){
   lastBackupTs=now();MET.backups++;
   /* ротация: держим BACKUP_KEEP последних */
   try{
-    const files=(await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')).sort();
+    const files=bkAsc((await readdir(BACKUP_DIR)).filter(f=>f.startsWith('backup-')));   /* 3.69 · З-42: по номеру канона, не по строке имени */
     while(files.length>BACKUP_KEEP){const f=files.shift();await unlink(path.join(BACKUP_DIR,f)).catch(()=>{})}
   }catch(e){}
   await audit('backup','резервная копия канона №'+CANON.counter+(who?' ('+who+')':' (по расписанию)'));

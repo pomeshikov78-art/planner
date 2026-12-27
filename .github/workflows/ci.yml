@@ -27,7 +27,7 @@ jobs:
       - name: Install Chromium (playwright-core)
         run: npx playwright-core install --with-deps chromium
 
-      - name: Full contour CI (3.36–3.68)
+      - name: Full contour CI (3.36–3.69)
         run: bash tests/ci-all.sh
 
       - name: Server security regression
@@ -35,6 +35,10 @@ jobs:
 
       - name: Server resilience regression
         run: node tests/resilience-server.mjs
+      - name: Backup / restore / replica contour (3.69 · З-42)
+        run: node tests/backup-restore.mjs
+      - name: View-state persistence (3.69 · З-31)
+        run: node tests/view-state.mjs
 
       - name: Verify working tree is clean after tests (TST-02)
         run: |

@@ -1,6 +1,6 @@
 {
   "name": "wfm",
-  "version": "3.68.0",
+  "version": "3.69.0",
   "main": "index.js",
   "scripts": {
     "test": "bash tests/ci-all.sh",

@@ -19,7 +19,7 @@ function env() {
     PT_SIG_FILE: path.join(dir, 's.json'), PT_CHAT_FILE: path.join(dir, 'c.json'),
     PT_XCHG_FILE: path.join(dir, 'x.json'), PT_MAP_FILE: path.join(dir, 'm.json'),
     PT_BRIG_FILE: path.join(dir, 'b.json'), PT_BUDGET_FILE: path.join(dir, 'bu.json'),
-    PT_BACKUP_DIR: path.join(dir, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.68.html') };
+    PT_BACKUP_DIR: path.join(dir, 'bk'), PT_FILE: path.resolve('План-табель-WFM-3.69.html') };
 }
 function start() { const p = spawn(process.execPath, ['server/sync-server.mjs'], { env: env(), stdio: ['ignore', 'pipe', 'pipe'] }); p.stdout.on('data', () => {}); p.stderr.on('data', () => {}); return p; }
 async function wait() { for (let i = 0; i < 80; i++) { try { if ((await fetch(BASE + '/health')).ok) return true; } catch (e) {} await sleep(150); } return false; }
