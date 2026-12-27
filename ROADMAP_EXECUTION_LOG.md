@@ -229,6 +229,24 @@ integ-353 падал при повторном прогоне (накоплен�
   серверных файлов пака с деревом (20 проверок вместо 15). `users.json` добавлен в `.gitignore`
   (хэши PIN не версионируются) и признан генерируемым артефактом в `doc-refs`.
 
+## Статус публикации (2026-12-27)
+- Ветка **`audit-fix-3.67` опубликована**: `https://github.com/pomeshikov78-art/planner/tree/audit-fix-3.67`,
+  head `079d3a9`; относительно `main` — `ahead 7 / behind 0`, 38 файлов, +1713/−684 (их волна к этому
+  моменту уже вмержена в `main` коммитом `22be86f`, PR #7 закрыт; поэтому в ветке сделан
+  `git merge -X ours origin/main` — дерево не изменилось, проверялось `git diff` пустым).
+- **`.github/workflows/nightly.yml` (З-26 / PERF-01) в опубликованную ветку НЕ включён:**
+  fine-grained токен без области **Workflows** отклоняется GitHub при push файла в `.github/workflows/`
+  («refusing to allow a Personal Access Token to create or update workflow … without `workflow` scope»).
+  Файл готов и лежит рядом с рабочей копией (`pending-nightly.yml`); будет добавлен отдельным коммитом
+  после включения токена Workflows: Read and write (или пуша обычным способом). До этого момента
+  `nightly.yml` не выполнялся ни разу — пункт З-26 остаётся «частично».
+- PR через API не создан: тому же токену не хватает **Pull requests: Read and write** (ответ
+  `403 Resource not accessible by personal access token`) и **Actions: Read and write**
+  (ручной запуск `ci.yml` через `workflow_dispatch` тоже 403). Проверка диффов и чтение
+  списков веток/PR/прогонов — работают.
+- Диагностическая ветка `tmp-perm-diagnostic` (проверка прав на содержимое) создана и удалена,
+  в репозитории её нет.
+
 ## Верификация волны
 - `bash tests/ci-all.sh` (3.36–3.67 + серверные контуры + новые наборы): на коммите `60bf9c9` — **EXIT=0, 0 FAIL**;
   в контур добавлены `quota-hour` (10), `attr-esc` (12 × 2 сборки), `ops-rollback` (13), `calendar-ref` (134),
